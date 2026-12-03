@@ -198,6 +198,20 @@ test("a link on the line being edited gets an open chip on a touch screen, and o
   assert.deepEqual(chips({ cursor: 2, focused: false, touch: true }), []);
 });
 
+test("a table's mouse is the browser's while reading, so its text selects; touches stay the editor's", () => {
+  const doc = "| Disk | Size |\n|---|---|\n| sda | 8 TB |\n\nAfter.";
+  const table = (opts) => decos(blockDecorations(state(doc, opts)))[0].w;
+  const read = table({ reading: true });
+  const write = table();
+  for (const type of ["mousedown", "mousemove", "mouseup", "click", "selectionchange", "copy", "pointerdown"]) {
+    assert.equal(read.ignoreEvent({ type }), true, type);
+    assert.equal(write.ignoreEvent({ type }), false, type + " while writing");
+  }
+  for (const type of ["touchstart", "touchend", "keydown"]) assert.equal(read.ignoreEvent({ type }), false, type);
+  assert.equal(read.eq(write), false, "the table is drawn again when the mode changes");
+  assert.equal(read.eq(table({ reading: true })), true);
+});
+
 test("a table is drawn as one off the cursor, and is its source on it", () => {
   const doc = "Disks:\n\n| Disk | Size | Role |\n|---|---:|:-:|\n| `sda` | 8 TB | [data](../x.md) |\n| sdb | 8 TB | **parity** |\n\nAfter.";
   const ds = decos(blockDecorations(state(doc)));

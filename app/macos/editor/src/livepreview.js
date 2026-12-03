@@ -425,14 +425,17 @@ class FrontmatterWidget extends WidgetType {
 
 // TableWidget is a table drawn as one while the cursor is outside it; the cells keep their
 // code, emphasis and links, which click as elsewhere. A click on it puts the cursor in the
-// table, whose source then shows.
+// table, whose source then shows. While the note is for reading no click does that, so the
+// table would be one block that selects whole or not at all: there the mouse is the browser's
+// (ignoreEvent), which selects and copies the cells' text, and the widget follows its own links.
 class TableWidget extends WidgetType {
-  constructor(head, aligns, rows) {
+  constructor(head, aligns, rows, reading = false) {
     super();
     this.head = head;
     this.aligns = aligns;
     this.rows = rows;
-    this.key = JSON.stringify([head, aligns, rows]);
+    this.reading = reading;
+    this.key = JSON.stringify([head, aligns, rows, reading]);
   }
   eq(o) {
     return o.key === this.key;
@@ -469,10 +472,20 @@ class TableWidget extends WidgetType {
     const tbody = document.createElement("tbody");
     for (const r of this.rows) tbody.append(row(r, "td"));
     t.append(thead, tbody);
+    if (this.reading) {
+      t.classList.add("cm-tbl-reading");
+      t.addEventListener("click", (e) => {
+        const el = e.target.closest?.("[data-href]");
+        if (!el || !getSelection().isCollapsed) return; // a drag that ended on a link selected it
+        e.preventDefault();
+        post({ type: "open", href: el.dataset.href });
+      });
+    }
     return t;
   }
-  ignoreEvent() {
-    return false;
+  // Touches stay CodeMirror's, so two taps on a table start writing as they do elsewhere.
+  ignoreEvent(e) {
+    return this.reading && /^(mouse|pointer|drag|click|dblclick|selectionchange|selectstart|copy)/.test(e?.type ?? "");
   }
   get estimatedHeight() {
     return 32 * (this.rows.length + 1);
@@ -919,7 +932,7 @@ export const frontmatterField = StateField.define({
 // outside them, and are their source in mono when the cursor is on them (the plugin's cm-table
 // and cm-code lines); they are blocks, so their decorations come from a state field.
 export function blockDecorations(state) {
-  const { broken } = state.field(noteField);
+  const { broken, reading } = state.field(noteField);
   const active = activeLines(state);
   const doc = state.doc;
   const fm = frontmatterRange(doc);
@@ -936,7 +949,7 @@ export function blockDecorations(state) {
         const cells = (r) => r.getChildren("TableCell").map((c) => cellParts(doc, c, broken));
         const head = n.getChild("TableHeader");
         const delim = n.getChild("TableDelimiter");
-        replace(new TableWidget(head ? cells(head) : [], delim ? alignsOf(doc.sliceString(delim.from, delim.to)) : [], n.getChildren("TableRow").map(cells)), from, to);
+        replace(new TableWidget(head ? cells(head) : [], delim ? alignsOf(doc.sliceString(delim.from, delim.to)) : [], n.getChildren("TableRow").map(cells), reading || state.readOnly), from, to);
       } else if (name === "BlockMath") {
         replace(new MathWidget(mathSource(doc.sliceString(from, to), true), true), from, to);
       } else {
