@@ -249,6 +249,7 @@ html { -webkit-text-size-adjust: 100%; }
   max-width: 100%;
   overflow-x: auto;
 }
+#editor .cm-tbl-reading { -webkit-user-select: text; user-select: text; cursor: text; }
 #editor .cm-tbl th, #editor .cm-tbl td { padding: 6px 14px 6px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
 #editor .cm-tbl th { font-weight: 600; border-bottom-color: var(--line-strong); }
 #editor .cm-tbl tr:last-child td { border-bottom: none; }

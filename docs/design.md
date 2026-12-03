@@ -582,7 +582,9 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
 - Reading mode (⌘E, View; the book or pencil in the toolbar, a book while reading; added
   2026-11-21) shows the note for reading: a click places no cursor, so no line turns back into
   its markdown, and nothing is typed, pasted or dropped. Links and tags answer a plain click,
-  a task's box still ticks, and text selects and copies. The switch stays as set on this Mac
+  a task's box still ticks, and text selects and copies, in a table too (2026-12-03): a table
+  is one drawn block, so while reading its mouse is the browser's, and a part of it copies as
+  its text, a tab between cells. The switch stays as set on this Mac
   (UserDefaults, off at first) for the notes opened after; a note just made opens for writing.
   A digest is always for reading. The page does it (`window.nt.reading`): its content is not
   editable while it is on.
