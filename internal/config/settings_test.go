@@ -37,6 +37,11 @@ func TestEdit(t *testing.T) {
 			"pins = [\"tech\"]\n\n[folders]\ndaily = \"daily\"\n"},
 		{"a comment with quotes after a list", `pins = []                  # e.g. ["inbox", "tech"]` + "\n", "pins", `["work"]`,
 			`pins = ["work"]            # e.g. ["inbox", "tech"]` + "\n"},
+		{"no line break at the end", "[sync]\nauto = false", "sync.interval", `"5m"`, "[sync]\nauto = false\ninterval = \"5m\"\n"},
+		{"a new key goes after a list over several lines", "pins = [\n  \"a\",\n  \"b\",\n]\n\n[folders]\n", "day_starts", `"05:00"`,
+			"pins = [\n  \"a\",\n  \"b\",\n]\nday_starts = \"05:00\"\n\n[folders]\n"},
+		{"a sentence about the key stays", "format = 1\n# default_folder = where new notes land, ask Bob\n", "default_folder", `"work"`,
+			"format = 1\ndefault_folder = \"work\"\n# default_folder = where new notes land, ask Bob\n"},
 	} {
 		if got := string(Edit([]byte(c.in), c.key, c.value)); got != c.want {
 			t.Errorf("%s:\n%s\nwant:\n%s", c.name, got, c.want)
@@ -97,5 +102,71 @@ func TestSetMachine(t *testing.T) {
 	}
 	if m, _ := LoadMachine(); !m.Weekly || m.Sync.Interval != "2m" {
 		t.Errorf("from the template: %+v", m)
+	}
+}
+
+func TestListsKeepNamesWithSpaces(t *testing.T) {
+	s, _ := FindSetting("mcp.hide")
+	for raw, want := range map[string]string{"Private Stuff": `["Private Stuff"]`, "private/health/, Private Stuff ,": `["private/health", "Private Stuff"]`, "": "[]"} {
+		if got, err := s.TOML(raw); err != nil || got != want {
+			t.Errorf("%q = %s, %v; want %s", raw, got, err, want)
+		}
+	}
+}
+
+func TestFoldersStayInTheRepository(t *testing.T) {
+	for _, tc := range []struct {
+		toml string
+		ok   bool
+	}{
+		{"", true},
+		{"[folders]\ndaily = \"log/days\"\n", true},
+		{"default_folder = \"\"\n", true},
+		{"[folders]\ndaily = \"../../escape\"\n", false},
+		{"[folders]\nagents = \"a/../../b\"\n", false},
+		{"[folders]\nweekly = \"\"\n", false},
+		{"[folders]\nweekly = \".nt\"\n", false},
+		{"[folders]\nweekly = \"Daily\"\n", false},
+		{"default_folder = \"../x\"\n", false},
+	} {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, ".nt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".nt", "config.toml"), []byte(tc.toml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadRepo(root); (err == nil) != tc.ok {
+			t.Errorf("LoadRepo of %q: %v", tc.toml, err)
+		}
+		if err := CheckRepo([]byte(tc.toml)); (err == nil) != tc.ok {
+			t.Errorf("CheckRepo of %q: %v", tc.toml, err)
+		}
+	}
+	if CheckRepo([]byte("[folders]\ndaily = \"/daily\"\n")) == nil {
+		t.Error("an absolute folder was taken")
+	}
+}
+
+func TestAConfigThatIsALinkStaysOne(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "dotfiles.toml"), filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(file, []byte("host = \"a\"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dotfiles.toml", link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NT_CONFIG", link)
+	if _, err := SetMachine("host", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(link); err != nil || to != "dotfiles.toml" {
+		t.Errorf("the link is gone: %q, %v", to, err)
+	}
+	b, _ := os.ReadFile(file)
+	st, _ := os.Stat(file)
+	if string(b) != "host = \"b\"\n" || st.Mode().Perm() != 0o640 {
+		t.Errorf("the file: %q, mode %v", b, st.Mode())
 	}
 }

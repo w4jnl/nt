@@ -12,6 +12,8 @@ import (
 	"strings"
 	"text/template"
 	"time"
+
+	"github.com/w4jnl/nt/internal/mdparse"
 )
 
 // The built-in templates (docs/format.md §5 and §8). The daily one uses only the date, so two
@@ -192,31 +194,37 @@ func (v *Vault) LinkFromJournal(title, note string, t time.Time) (string, error)
 	return rel, err
 }
 
+// sectionOf is the "## <name>" section in lines: its heading's index, -1 without one, and the
+// index after its last line, where the next # or ## heading is. Headings in code are code.
+func sectionOf(lines []string, name string) (head, end int) {
+	code := mdparse.Code(lines)
+	head = -1
+	for i, l := range lines {
+		switch {
+		case code[i]:
+		case head < 0:
+			if strings.TrimRight(l, " \t\r") == "## "+name {
+				head = i
+			}
+		case strings.HasPrefix(l, "## ") || strings.HasPrefix(l, "# "):
+			return head, i
+		}
+	}
+	return head, len(lines)
+}
+
 // AddToSection puts item at the end of the "## <name>" section: after its last non-blank line,
 // with a blank line after the heading and before the next heading. A missing section is added
 // at the end of the file.
 func AddToSection(doc []byte, name, item string) []byte {
 	lines := strings.Split(string(doc), "\n")
-	head := -1
-	for i, l := range lines {
-		if strings.TrimRight(l, " \t\r") == "## "+name {
-			head = i
-			break
-		}
-	}
+	head, end := sectionOf(lines, name)
 	if head < 0 {
 		s := strings.TrimRight(string(doc), "\n")
 		if s != "" {
 			s += "\n\n"
 		}
 		return []byte(s + "## " + name + "\n\n" + item + "\n")
-	}
-	end := len(lines)
-	for i := head + 1; i < len(lines); i++ {
-		if strings.HasPrefix(lines[i], "## ") || strings.HasPrefix(lines[i], "# ") {
-			end = i
-			break
-		}
 	}
 	last := head
 	for i := head + 1; i < end; i++ {
@@ -286,22 +294,9 @@ var logTime = regexp.MustCompile(`^- (\d{2}):(\d{2})\b`)
 // belong to the end of the day. The rest of the journal stays byte for byte.
 func SortLog(doc []byte, dayStart time.Duration) []byte {
 	lines := strings.Split(string(doc), "\n")
-	head := -1
-	for i, l := range lines {
-		if strings.TrimRight(l, " \t\r") == "## Log" {
-			head = i
-			break
-		}
-	}
+	head, end := sectionOf(lines, "Log")
 	if head < 0 {
 		return doc
-	}
-	end := len(lines)
-	for i := head + 1; i < len(lines); i++ {
-		if strings.HasPrefix(lines[i], "## ") || strings.HasPrefix(lines[i], "# ") {
-			end = i
-			break
-		}
 	}
 	body := lines[head+1 : end]
 	tail := len(body)

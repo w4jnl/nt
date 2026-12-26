@@ -80,7 +80,8 @@ func (v *Vault) RelPath(abs string) string {
 func (v *Vault) Day(t time.Time) time.Time {
 	start, _ := v.Cfg.DayStart()
 	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
-	if t.Sub(d) < start {
+	// by the clock, not the time since midnight, which is an hour off when the clocks change
+	if time.Duration(t.Hour())*time.Hour+time.Duration(t.Minute())*time.Minute < start {
 		d = d.AddDate(0, 0, -1)
 	}
 	return d
@@ -94,6 +95,27 @@ func (v *Vault) JournalRel(day time.Time) string {
 // AgentsRel is the repository path of a day's agent folder: agents/YYYY/YYYY-MM-DD.
 func (v *Vault) AgentsRel(day time.Time) string {
 	return fmt.Sprintf("%s/%s/%s", v.Cfg.Folders.Agents, day.Format("2006"), day.Format("2006-01-02"))
+}
+
+// Under says whether rel is dir or in it. Letter case and the form of accents do not count, as
+// macOS does not see them.
+func Under(rel, dir string) bool {
+	rel, dir = norm.NFC.String(rel), norm.NFC.String(dir)
+	if dir == "" || len(rel) < len(dir) || !strings.EqualFold(rel[:len(dir)], dir) {
+		return false
+	}
+	return len(rel) == len(dir) || rel[len(dir)] == '/'
+}
+
+// Reserved is the folder nt keeps itself that rel is or is in: the journals', the agent
+// reports' or the weekly digests'. "" when it is none of them.
+func (v *Vault) Reserved(rel string) string {
+	for _, dir := range []string{v.Cfg.Folders.Daily, v.Cfg.Folders.Agents, v.Cfg.Folders.Weekly} {
+		if Under(rel, dir) {
+			return dir
+		}
+	}
+	return ""
 }
 
 // datedName is a name that starts with a date: a year, a month, a day (2026, 2026-10, 2026-10-28).
@@ -274,36 +296,7 @@ func TryLock(path string) (release func(), ok bool, err error) {
 
 // WriteFile writes data to path through a temp file .nt-tmp-* in the same folder, renamed over
 // the target, so a reader never sees half a file. The folder is created when missing.
-func WriteFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".nt-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	mode := os.FileMode(0o644)
-	if st, err := os.Stat(path); err == nil {
-		mode = st.Mode().Perm()
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
+func WriteFile(path string, data []byte) error { return config.WriteFile(path, data, 0o644) }
 
 // Update rewrites the repository file rel under the lock: fn gets the current bytes (nil when
 // the file does not exist) and returns the new ones; returning the same bytes writes nothing.
