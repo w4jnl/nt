@@ -196,3 +196,17 @@ func TestBulkChanges(t *testing.T) {
 		t.Errorf("a bulk commit's notes are not counted apart:\n%s", got)
 	}
 }
+
+func TestNotesWithAccentsInTheirPath(t *testing.T) {
+	v := repo(t, map[string]string{"work/x.md": "# X\n"}, "2026-10-01 10:00")
+	write(t, v.Root, map[string]string{"\u00dcbung/plain.md": "# Umlaut\n\nadded text\n"})
+	git(t, v.Root, "2026-10-27 10:00", "add", "-A")
+	git(t, v.Root, "2026-10-27 10:00", "commit", "-q", "-m", "nt: test · 1 note")
+	text, _ := Text(v, at("2026-10-26 00:00"))
+	if !strings.Contains(string(text), "[Umlaut](") {
+		t.Errorf("the digest lacks it:\n%s", text)
+	}
+	if in := Input(v, "test", at("2026-10-26 00:00")); !strings.Contains(in, "added text") {
+		t.Errorf("the summary's input lacks it:\n%s", in)
+	}
+}
