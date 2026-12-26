@@ -69,10 +69,13 @@ func Tilde(p string) string {
 
 // MARK: Arguments
 
-// Flag removes the flag name from args and reports whether it was there.
+// Flag removes the flag name from args and reports whether it was there. "--" ends the flags.
 func Flag(args []string, name string) ([]string, bool) {
 	out, found := args[:0:0], false
-	for _, a := range args {
+	for i, a := range args {
+		if a == "--" {
+			return append(out, args[i:]...), found
+		}
 		if a == name {
 			found = true
 			continue
@@ -82,13 +85,15 @@ func Flag(args []string, name string) ([]string, bool) {
 	return out, found
 }
 
-// Value removes "name value" or "name=value" from args.
+// Value removes "name value" or "name=value" from args. "--" ends the flags.
 func Value(args []string, name string) ([]string, string, bool, error) {
 	var out []string
 	val, found := "", false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case a == "--":
+			return append(out, args[i:]...), val, found, nil
 		case a == name:
 			if i+1 >= len(args) {
 				return nil, "", false, fmt.Errorf("%s needs a value", name)
@@ -112,7 +117,7 @@ func Positional(cmd string, args []string) ([]string, error) {
 			return append(out, args[i+1:]...), nil
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {
-			return nil, fmt.Errorf("%s: unknown flag %s", cmd, a)
+			return nil, fmt.Errorf("%s: unknown flag %s: nt %s -h lists the flags; put -- before text that starts with -", cmd, a, strings.Fields(cmd)[0])
 		}
 		out = append(out, a)
 	}

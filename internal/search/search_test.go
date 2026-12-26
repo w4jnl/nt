@@ -134,3 +134,43 @@ func TestTagsKeepASearchToTheirNotes(t *testing.T) {
 		t.Errorf("Search(#homelab restic) = %v %q, want %q", err, sorted(got), want)
 	}
 }
+
+// TestParseALongLine: a line longer than any buffer, a pasted picture say, takes no match with it.
+func TestParseALongLine(t *testing.T) {
+	line := func(path, text string) string {
+		return `{"type":"match","data":{"path":{"text":"` + path + `"},"lines":{"text":"` + text + `\n"},"line_number":3,"submatches":[{"start":0,"end":1}]}}` + "\n"
+	}
+	got := Parse([]byte(line("long.md", strings.Repeat("x", 1_100_000)) + line("short.md", "x")))
+	if len(got) != 2 || got[1].Path != "short.md" {
+		t.Errorf("%d matches of 2", len(got))
+	}
+}
+
+// TestSearchNewestFirst: a search lists the newest notes first, by the date in their path, then
+// the undated; a note's lines in its order.
+func TestSearchNewestFirst(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"a/2026-10-20-x.md", "z/2026-10-28-y.md", "daily/2026/2026-10-25.md", "b.md", "a.md"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), []byte("zebra\n\nzebra\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "z/2026-10-28-y.md:1 z/2026-10-28-y.md:3 daily/2026/2026-10-25.md:1 daily/2026/2026-10-25.md:3 a/2026-10-20-x.md:1 a/2026-10-20-x.md:3 a.md:1 a.md:3 b.md:1 b.md:3"
+	check := func(how string) {
+		t.Helper()
+		ms, err := Search(context.Background(), root, "zebra")
+		var got []string
+		for _, m := range ms {
+			got = append(got, m.Path+":"+strconv.Itoa(m.Line))
+		}
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("%s: %v %q", how, err, got)
+		}
+	}
+	check("as installed")
+	t.Setenv("PATH", t.TempDir())
+	check("without rg")
+}

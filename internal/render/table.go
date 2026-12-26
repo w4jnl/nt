@@ -85,9 +85,9 @@ func (r *Renderer) cell(md string) string {
 	if strings.TrimSpace(md) == "" {
 		return ""
 	}
-	out, err := r.cells.Render("x " + md)
+	out, err := r.cells.Render("x " + cleanRefs(md))
 	if err != nil {
-		return md
+		return cleanRefs(md)
 	}
 	out = strings.ReplaceAll(out, base, "")
 	out = strings.Trim(out, "\n")

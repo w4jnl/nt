@@ -329,27 +329,19 @@ func list(sc scope, args json.RawMessage) (any, error) {
 	folders, notes := []string{}, []listed{}
 	var walk func(dir string) error
 	walk = func(dir string) error {
-		entries, err := os.ReadDir(sc.v.Abs(dir))
+		sub, in, err := ops.List(sc.v, dir)
 		if err != nil {
 			return err
 		}
-		var sub []string
-		for _, e := range entries {
-			name := e.Name()
-			rel := path.Join(dir, name)
-			if strings.HasPrefix(name, ".") || sc.hidden(rel) {
-				continue
-			}
-			switch {
-			case e.IsDir() && name == "assets": // the notes' images, not a place for notes
-			case e.IsDir():
-				sub = append(sub, rel)
-			case strings.HasSuffix(name, ".md"):
+		for _, rel := range in {
+			if !sc.hidden(rel) {
 				notes = append(notes, listed{Path: rel})
 			}
 		}
-		sort.Slice(sub, func(i, j int) bool { return vault.FolderBefore(path.Base(sub[i]), path.Base(sub[j])) })
 		for _, d := range sub {
+			if sc.hidden(d) {
+				continue
+			}
 			folders = append(folders, d+"/")
 			if a.Recursive {
 				if err := walk(d); err != nil {
@@ -362,32 +354,21 @@ func list(sc scope, args json.RawMessage) (any, error) {
 	if err := walk(folder); err != nil {
 		return nil, err
 	}
-	// newest first: notes are named by their date
-	sort.SliceStable(notes, func(i, j int) bool { return path.Base(notes[i].Path) > path.Base(notes[j].Path) })
+	if a.Recursive { // several folders' notes, newest first together: they are named by their date
+		sort.SliceStable(notes, func(i, j int) bool { return path.Base(notes[i].Path) > path.Base(notes[j].Path) })
+	}
 	more := 0
 	if len(notes) > a.Limit {
 		more, notes = len(notes)-a.Limit, notes[:a.Limit]
 	}
 	for i := range notes {
-		notes[i].Title = titleOf(sc.v.Abs(notes[i].Path))
+		notes[i].Title = ops.TitleOf(sc.v.Abs(notes[i].Path))
 	}
 	out := map[string]any{"folder": folder, "folders": folders, "notes": notes}
 	if more > 0 {
 		out["more"] = fmt.Sprintf("%d older notes are not shown: raise limit, or list a folder under this one", more)
 	}
 	return out, nil
-}
-
-// titleOf is a note's title, read from its head.
-func titleOf(abs string) string {
-	f, err := os.Open(abs)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	head := make([]byte, 4096)
-	n, _ := f.Read(head)
-	return render.Title(head[:n], abs)
 }
 
 func search(sc scope, args json.RawMessage) (any, error) {
