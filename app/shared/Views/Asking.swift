@@ -60,7 +60,7 @@ struct Asking: ViewModifier {
         case .newFolder(let f): f.isEmpty ? "New folder" : "New folder in \(f)"
         case .newTodo(let f): f.isEmpty ? "New todo" : "New todo in \(f)"
         case .rename(let p): p.hasSuffix(".md") ? "Rename the note" : "Rename \((p as NSString).lastPathComponent)"
-        case .delete(let p): "Delete \(removal?.title.map { "“\($0)”" } ?? (p as NSString).lastPathComponent)?"
+        case .delete(let p): ConflictCopy(p).map { "Delete the copy from \($0.host)?" } ?? "Delete \(removal?.title.map { "“\($0)”" } ?? (p as NSString).lastPathComponent)?"
         default: ""
         }
     }
@@ -91,6 +91,7 @@ struct Asking: ViewModifier {
         case .delete:
             guard let r = removal else { return "" }
             var parts: [String] = []
+            if case .delete(let p) = ws.ask, let c = ConflictCopy(p) { parts.append("\(ws.title(c.original)) stays as it is.") }
             if let n = r.images?.count, n > 0 { parts.append(n == 1 ? "1 image only it uses goes with it." : "\(n) images only it uses go with it.") }
             if r.links > 0 { parts.append(r.links == 1 ? "1 note links to it." : "\(r.links) notes link to it.") }
             parts.append("Sync commits it, and git keeps the files.")

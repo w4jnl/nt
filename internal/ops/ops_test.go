@@ -146,6 +146,35 @@ func TestTodoJSONSaysWhen(t *testing.T) {
 // TestRemoveTakesWhatOnlyTheNoteUses: a note goes with the images no other note names and its
 // line in the journal of its day, the links from other notes are counted, and a folder goes only
 // when it is empty.
+// An image's conflict copy can be deleted, which ends the conflict; the image itself cannot.
+func TestRemoveAnImagesConflictCopy(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{".git", "lab/assets"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image, copied := "lab/assets/rack.png", "lab/assets/rack.conflict-b-20261226T094100.png"
+	for _, p := range []string{image, copied} {
+		if err := os.WriteFile(filepath.Join(root, p), []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := vault.Open(root, "mbp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Remove(v, image, false); err == nil {
+		t.Error("an image was deleted as a note")
+	}
+	if _, err := Remove(v, copied, true); err != nil || !isFile(filepath.Join(root, copied)) {
+		t.Errorf("dry run: %v", err)
+	}
+	if _, err := Remove(v, copied, false); err != nil || isFile(filepath.Join(root, copied)) || !isFile(filepath.Join(root, image)) {
+		t.Errorf("remove: %v", err)
+	}
+}
+
 func TestRemoveTakesWhatOnlyTheNoteUses(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {

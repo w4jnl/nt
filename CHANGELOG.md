@@ -4,6 +4,16 @@ User-facing changes per release, newest first. `scripts/release.sh` refuses to t
 that has no section here and uses the section as the GitHub release notes, so every release
 updates this file first. Dates are the tag dates.
 
+## 0.9.12 (2026-12-26)
+
+- **A menu for sync conflicts**, in the Mac app and on iPhone and iPad. When a note or an image
+  changed on two devices, a click on the sync state lists it: open the note, open the copy, or
+  delete the copy once you have what you need from it. Deleting asks first, then syncs; when the
+  last copy is gone the conflict is over. With a refused key or after an error the menu has the
+  whole message, to copy. In every other state a click syncs, as before.
+- A conflict copy says which device it is from: "Copy from mbp: NAS setup".
+- `nt rm` deletes an image's conflict copy too.
+
 ## 0.9.11 (2026-12-26)
 
 The fixes of a full review: notes that could be lost no longer are, and nt says more clearly
