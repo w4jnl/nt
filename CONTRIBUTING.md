@@ -13,7 +13,7 @@ What is welcome:
   repositories; git is never mocked. The end-to-end suites in `scripts/e2e/` drive a bare
   repository standing in for GitHub and the browser in isolated tmux servers
   (`tmux -L <name> -f /dev/null`), so they never touch your own. `gofmt -l ./cmd ./internal
-  ./skills` must be empty and `make vet`, `make test` and `make e2e` must pass; CI runs them on
+  ./skills ./mobile` must be empty and `make vet`, `make test` and `make e2e` must pass; CI runs them on
   macOS and Linux. In a suite, assert a change with `expect_soon` (it polls until the pattern
   holds), never with `sleep` and then `expect`.
 - Small, focused pull requests against `main`, which takes pull requests only. Describe what
