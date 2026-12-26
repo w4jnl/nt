@@ -582,6 +582,8 @@ final class Workspace {
 
     func title(_ path: String) -> String {
         if path.hasPrefix("/") { return path == note?.path ? outsideTitle : (path as NSString).lastPathComponent }
+        // a conflict copy has its note's title: the name says which of the two it is
+        if let c = ConflictCopy(path) { return "Copy from \(c.host): \(title(c.original))" }
         return index?.title(path) ?? (path as NSString).lastPathComponent
     }
 
@@ -962,7 +964,12 @@ final class Workspace {
                 note = nil
                 if navigate == nil { await openToday() }
             }
-            say("Deleted " + (r.title ?? r.rel))
+            if let c = ConflictCopy(path) {
+                say("Deleted the copy from \(c.host)")
+                await syncNow() // the conflict is over once the deletion is committed
+            } else {
+                say("Deleted " + (r.title ?? r.rel))
+            }
             return true
         } catch {
             fail(error.localizedDescription)
@@ -1215,6 +1222,34 @@ final class Workspace {
     /// needsYou says sync needs the person: a conflict, a key the remote refused or an error.
     /// Offline is not one.
     var needsYou: Bool { ["conflict", "auth", "error"].contains(status?.state) }
+
+    /// conflictCopies are the conflict copies the last sync found that are still there.
+    var conflictCopies: [ConflictCopy] {
+        guard status?.state == "conflict" else { return [] }
+        return (status?.conflicts ?? []).compactMap(ConflictCopy.init).filter { exists($0.path) }
+    }
+
+    func exists(_ path: String) -> Bool { file(path).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+
+    /// openVersion opens a note of a conflict, or shows its image.
+    func openVersion(_ path: String) {
+        if path.hasSuffix(".md") { return go(path) }
+        #if os(macOS)
+        if let u = file(path), Links.opens(u) { NSWorkspace.shared.open(u) }
+        #else
+        preview = file(path)
+        #endif
+    }
+
+    func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
+        say("Copied")
+    }
 
     func syncNow() async {
         guard let nt, !syncing else { return }

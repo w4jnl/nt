@@ -49,6 +49,13 @@ func Remove(v *vault.Vault, p string, dry bool) (Removal, error) {
 		return r, v.DeleteFolder(rel)
 	}
 	if !strings.HasSuffix(rel, ".md") {
+		if strings.Contains(path.Base(rel), ".conflict-") { // an image's conflict copy
+			r := Removal{Rel: rel, DryRun: dry}
+			if dry {
+				return r, nil
+			}
+			return r, v.Delete(rel, nil)
+		}
 		return Removal{}, fmt.Errorf("%s is not a note", rel)
 	}
 	raw, err := os.ReadFile(v.Abs(rel))

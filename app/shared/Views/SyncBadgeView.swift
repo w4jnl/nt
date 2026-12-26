@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// SyncBadgeView is the sync state as glyph and word, with why under it when sync needs looking
-/// at; a click syncs now.
+/// at; a click syncs now, or opens SyncMenu when sync needs the person.
 struct SyncBadgeView: View {
     @Environment(Workspace.self) private var ws
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,40 +16,58 @@ struct SyncBadgeView: View {
     private static let spinner = ["◐", "◓", "◑", "◒"]
 
     var body: some View {
-        TimelineView(.periodic(from: Badge.launched, by: ws.syncing ? 0.15 : 30)) { ctx in
-            let b = Badge.of(ws.status, syncing: ws.syncing, now: ctx.date)
-            let frame = Int(ctx.date.timeIntervalSinceReferenceDate / 0.15) % Self.spinner.count
-            let looks = b.tone == .warn || b.tone == .alert
-            Button {
-                Task { await ws.syncNow() }
-            } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        (ws.syncing && !reduceMotion ? Text(Self.spinner[frame]) : b.mark)
-                            .font(looks ? Brand.text(13, .bold) : glyph)
-                            .foregroundStyle(Brand.tone(b.tone))
-                        Text(b.word)
-                            .font(Brand.text(12, looks ? .semibold : .regular))
-                            .foregroundStyle(looks ? Brand.tone(b.tone) : Brand.muted)
-                    }
-                    if !b.reason.isEmpty {
-                        Text(b.reason)
-                            .font(Brand.text(11))
-                            .foregroundStyle(Brand.muted)
-                            .lineLimit(1)
-                    }
+        if ws.needsYou, !ws.syncing {
+            // outside the timeline, whose updates could close an open menu
+            let b = Badge.of(ws.status, syncing: false, now: .now)
+            Menu { SyncMenu() } label: { label(b, spin: nil) }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .menuOrder(.fixed) // it opens upwards, where iOS would turn it over
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: false, vertical: true)
+                .onHover { hover = $0 }
+                .help(b.detail)
+                .accessibilityLabel("Sync state: \(b.word)\(b.reason.isEmpty ? "" : ", " + b.reason). What to do")
+        } else {
+            TimelineView(.periodic(from: Badge.launched, by: ws.syncing ? 0.15 : 30)) { ctx in
+                let b = Badge.of(ws.status, syncing: ws.syncing, now: ctx.date)
+                let frame = Int(ctx.date.timeIntervalSinceReferenceDate / 0.15) % Self.spinner.count
+                Button {
+                    Task { await ws.syncNow() }
+                } label: {
+                    label(b, spin: ws.syncing && !reduceMotion ? Self.spinner[frame] : nil)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .frame(minHeight: Self.height)
-                .background(hover ? Brand.sunk : .clear, in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .onHover { hover = $0 }
+                .help(b.detail.isEmpty ? "Sync now  ⌥⌘S" : b.detail + ". Click to sync now  ⌥⌘S")
+                .accessibilityLabel("Sync state: \(b.word)\(b.reason.isEmpty ? "" : ", " + b.reason). Sync now")
             }
-            .buttonStyle(.plain)
-            .onHover { hover = $0 }
-            .help(b.detail.isEmpty ? "Sync now  ⌥⌘S" : b.detail + ". Click to sync now  ⌥⌘S")
-            .accessibilityLabel("Sync state: \(b.word)\(b.reason.isEmpty ? "" : ", " + b.reason). Sync now")
         }
+    }
+
+    private func label(_ b: Badge, spin: String?) -> some View {
+        let looks = b.tone == .warn || b.tone == .alert
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                (spin.map { Text($0) } ?? b.mark)
+                    .font(looks ? Brand.text(13, .bold) : glyph)
+                    .foregroundStyle(Brand.tone(b.tone))
+                Text(b.word)
+                    .font(Brand.text(12, looks ? .semibold : .regular))
+                    .foregroundStyle(looks ? Brand.tone(b.tone) : Brand.muted)
+            }
+            if !b.reason.isEmpty {
+                Text(b.reason)
+                    .font(Brand.text(11))
+                    .foregroundStyle(Brand.muted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .frame(minHeight: Self.height)
+        .background(hover ? Brand.sunk : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
     }
 }
 

@@ -140,7 +140,7 @@ Text from a note, a file's name included, goes to the terminal without escape se
 | `nt mv <note\|folder> <to> [--dry-run]` | Move a note or a folder; every link to it and in it is fixed, and the images only it uses go along (Folders, below) |
 | `nt rename <note\|folder> <new>` | A note's new title and the file name that goes with it, its date kept; a folder's new name |
 | `nt mkdir <folder>` | A new folder, with a `.gitkeep` so git keeps it while it is empty |
-| `nt rm <note\|folder> [--dry-run]` | Delete a note, with the images no other note uses and its line in the journal of its day, or an empty folder, as the browser's `D` does; `--json` says what goes and how many notes link to it |
+| `nt rm <note\|folder> [--dry-run]` | Delete a note, with the images no other note uses and its line in the journal of its day, or an empty folder, as the browser's `D` does, or an image's conflict copy; `--json` says what goes and how many notes link to it |
 | `nt todo [folder] [--done\|--all]` | The open todos in every note, or under folder, overdue first; or the done ones, or all (Todos, below) |
 | `nt todo add "text" [--due when] [--in folder] [--section name] [--after <todo>]` | A new todo at the end of `## Inbox` in `todo.md`, the root's or the folder's; or of the section named, made when missing; or of the paragraph `<todo>` is in |
 | `nt todo done\|undo\|start\|stop\|rm <todo>`, `nt todo due <todo> <when>` | Check, uncheck, mark in progress (`started:`) or open again, delete a todo, or set its due date (`none` clears it); `<todo>` is `path:line`, `path:line@hash` with the `hash` the JSON gives (docs/format.md §12), or words from its text |
@@ -558,8 +558,10 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
   in the repository; opening a note does not open its folders. The sync state is at its foot as glyph and word, both in the
   state's colour when it needs looking at (offline, a conflict, a refused key, an error), with one
   line under it saying why, and "last synced 3d ago" once that is more than a day; a click syncs
-  now; it stays
-  out of the toolbar, which would draw it as a glass button. View › Hide Sidebar (⌃⌘S) or the
+  now. In a conflict, with a refused key or after an error the click opens a menu instead
+  (`SyncMenu`, on iPhone and iPad too): each note or image changed on two devices, to open it,
+  open its copy or delete the copy (asked first; then it syncs), or the whole message, to copy;
+  and Sync Now. The badge stays out of the toolbar, which would draw it as a glass button. View › Hide Sidebar (⌃⌘S) or the
   toolbar's button hides the sidebar.
 - The note: the view's whole width, 40 px inside its edges, as the terminal and vim give it.
   The toolbar says where the note is (folders › title) and
