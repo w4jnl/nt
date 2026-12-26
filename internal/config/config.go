@@ -66,7 +66,37 @@ func LoadRepo(root string) (Repo, error) {
 	for _, f := range []*string{&r.Folders.Daily, &r.Folders.Agents, &r.Folders.Weekly, &r.DefaultFolder} {
 		*f = strings.Trim(filepath.ToSlash(*f), "/")
 	}
+	if err := r.checkFolders(); err != nil {
+		return r, fmt.Errorf("%s: %w", p, err)
+	}
 	return r, nil
+}
+
+// checkFolders refuses a folder nt would write to outside the repository or where clients do
+// not look, and one folder for two of nt's own.
+func (r Repo) checkFolders() error {
+	own := map[string]string{}
+	for _, f := range []struct{ key, dir string }{{"folders.daily", r.Folders.Daily}, {"folders.agents", r.Folders.Agents},
+		{"folders.weekly", r.Folders.Weekly}, {"default_folder", r.DefaultFolder}} {
+		isOwn := f.key != "default_folder"
+		if f.dir == "" && !isOwn {
+			continue
+		}
+		bad := f.dir == "" || strings.HasPrefix(f.dir, "/")
+		for _, part := range strings.Split(filepath.ToSlash(f.dir), "/") {
+			bad = bad || strings.HasPrefix(part, ".")
+		}
+		if bad {
+			return fmt.Errorf("%s: %q is not a folder in the notes: give a path from their root, like work/log, with no name that starts with a dot", f.key, f.dir)
+		}
+		if k := strings.ToLower(strings.Trim(f.dir, "/")); isOwn {
+			if other := own[k]; other != "" {
+				return fmt.Errorf("%s and %s are both %q: give each a folder of its own", other, f.key, f.dir)
+			}
+			own[k] = f.key
+		}
+	}
+	return nil
 }
 
 // DayStart is day_starts as a duration after midnight.

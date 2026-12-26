@@ -257,15 +257,9 @@ func markdown(file string) bool {
 // control characters are left out, so a file cannot drive the terminal.
 func (p *preview) plain() string {
 	ink := lipgloss.NewStyle().Foreground(p.pal.Ink)
-	text := strings.ReplaceAll(strings.ReplaceAll(string(p.raw), "\r\n", "\n"), "\t", "    ")
+	text := strings.ReplaceAll(strings.ReplaceAll(render.Clean(string(p.raw)), "\r", ""), "\t", "    ")
 	var out []string
 	for _, l := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
-		l = strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f {
-				return -1
-			}
-			return r
-		}, ansi.Strip(l))
 		for _, part := range strings.Split(ansi.Wrap(l, max(1, p.width-4), ""), "\n") {
 			out = append(out, "  "+ink.Render(part))
 		}

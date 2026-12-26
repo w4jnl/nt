@@ -58,6 +58,7 @@ func runDoctor(args []string) int {
 		add("repository", "ok", "%s (format %d)", tilde(v.Root), v.Cfg.Format)
 		gitChecks(v.Root, add)
 		checks = append(checks, linkCheck(v))
+		hideCheck(v.Root, m, add)
 	}
 	syncChecks(m, add)
 	mcpCheck(m, add)
@@ -102,14 +103,14 @@ func runDoctor(args []string) int {
 	for _, c := range checks {
 		s := map[string]theme.State{"ok": theme.Done, "warn": theme.Blocked, "fail": theme.Failed}[c.State]
 		mark := lipgloss.NewStyle().Foreground(pal.Color(s)).Render(fmt.Sprintf("%s %-4s", theme.Glyph(s, 0), c.State))
-		lipgloss.Println(mark + "  " + st.Text.Render(fmt.Sprintf("%-12s", c.Check)) + st.Muted.Render(c.Detail))
+		lipgloss.Println(mark + "  " + st.Text.Render(fmt.Sprintf("%-12s", c.Check)) + st.Muted.Render(clean(c.Detail)))
 		const shown = 10
 		for i, item := range c.Items {
 			if i == shown {
 				lipgloss.Println(strings.Repeat(" ", 20) + st.Faint.Render(fmt.Sprintf("… and %d more: nt doctor --json lists them all", len(c.Items)-shown)))
 				break
 			}
-			lipgloss.Println(strings.Repeat(" ", 20) + st.Faint.Render(item))
+			lipgloss.Println(strings.Repeat(" ", 20) + st.Faint.Render(clean(item)))
 		}
 	}
 	if failed {
@@ -196,14 +197,28 @@ func syncChecks(m config.Machine, add func(name, state, format string, a ...any)
 		return
 	}
 	age := time.Since(st.At).Round(time.Second)
-	detail := fmt.Sprintf("%s %s ago", st.State, age)
+	state := st.State
+	if state == "auth" {
+		state = "key refused"
+	}
+	detail := fmt.Sprintf("%s %s ago", state, age)
 	if st.Message != "" {
 		detail += ": " + st.Message
 	}
-	switch st.State {
-	case "synced", "local", "unpushed", "busy":
+	since, stale := st.Stale(time.Now())
+	if stale && st.State != "synced" {
+		detail += " (last synced " + plural(int(since.Hours()/24), "day") + " ago)"
+	}
+	switch {
+	case stale || st.State == "synced" && st.Message != "":
+		if st.State == "error" || st.State == "auth" {
+			add("last sync", "fail", "%s", detail)
+		} else {
+			add("last sync", "warn", "%s", detail)
+		}
+	case slices.Contains([]string{"synced", "local", "unpushed", "waiting", "busy"}, st.State):
 		add("last sync", "ok", "%s", detail)
-	case "offline", "conflict":
+	case st.State == "offline" || st.State == "conflict":
 		add("last sync", "warn", "%s", detail)
 	default:
 		add("last sync", "fail", "%s", detail)

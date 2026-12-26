@@ -79,7 +79,7 @@ c nt config set s
 		"obsidian",
 		"import write",
 		"blocked",
-		"add done undo due rm",
+		"add done undo start stop due rm on off",
 		"fri",
 		"tech",                        // --in takes a folder
 		"tech tech/2026-10-20-nas.md", // mv moves a note or a folder

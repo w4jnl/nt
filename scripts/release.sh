@@ -22,7 +22,7 @@ git fetch -q origin
 notes=$(awk -v v="$ver" '/^## /{p = ($2 == v)} p && !/^## /' CHANGELOG.md | sed '/./,$!d')
 [ -n "$notes" ] || { echo "release.sh: CHANGELOG.md has no \"## $ver (YYYY-MM-DD)\" section; write the release notes first (move the Unreleased items)" >&2; exit 1; }
 grep -qE "^## $ver \([0-9]{4}-[0-9]{2}-[0-9]{2}\)" CHANGELOG.md || { echo "release.sh: the CHANGELOG.md heading must be \"## $ver (YYYY-MM-DD)\"" >&2; exit 1; }
-[ -z "$(gofmt -l ./cmd ./internal ./skills)" ] || { echo "release.sh: gofmt -l ./cmd ./internal ./skills is not empty" >&2; exit 1; }
+[ -z "$(gofmt -l ./cmd ./internal ./skills ./mobile)" ] || { echo "release.sh: gofmt -l ./cmd ./internal ./skills ./mobile is not empty" >&2; exit 1; }
 go vet ./... && go test -timeout 120s ./... >/dev/null && echo "tests ok"
 # the tap is checked before the tag is pushed, so a release never stops half done
 TAP=${NT_TAP_DIR:-$R/../homebrew-tap}

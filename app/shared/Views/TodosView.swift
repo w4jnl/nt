@@ -30,6 +30,7 @@ struct TodosView: View {
     @State private var frozen: [Todo]? // the list as it stood at the first tick, while the ticks settle
     @State private var ticked: [String: Bool] = [:] // a todo just ticked → the state it was given
     @State private var after: [String: String] = [:] // a todo just ticked → the open one below it
+    @State private var renamed: [String: Todo] = [:] // a todo just ticked → as nt wrote it, for the next tick
     @State private var settle: Task<Void, Never>?
     @State private var writes: Task<Void, Never>?
     @FocusState private var focus: Field?
@@ -450,7 +451,8 @@ struct TodosView: View {
         let before = writes
         writes = Task {
             await before?.value
-            await ws.setDone(t, now)
+            let written = await ws.setDone(renamed[t.id] ?? t, now)
+            if frozen != nil { renamed[t.id] = written ?? renamed[t.id] } // once they landed, the list has it
         }
         settle?.cancel()
         settle = Task {
@@ -469,6 +471,7 @@ struct TodosView: View {
             ticked = [:]
         }
         after = [:]
+        renamed = [:]
     }
 
     /// settled lands the ticks now, for a change that rereads the list (a todo added, a due date).

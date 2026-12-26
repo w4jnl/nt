@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/w4jnl/nt/internal/config"
 )
 
 // How a client's nt server is written.
@@ -140,5 +142,5 @@ func putTOML(c Client, e *Entry) (had bool, err error) {
 	if _, still := after[name]; err != nil || still != (e != nil) {
 		return had, fmt.Errorf("%s names the nt server in a form nt does not change: %s", c.Path, c.Fix)
 	}
-	return had, writeFile(c.Path, []byte(next))
+	return had, config.WriteConfig(c.Path, []byte(next))
 }

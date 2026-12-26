@@ -411,3 +411,15 @@ func TestParagraphsAndGroups(t *testing.T) {
 		t.Errorf("group %q, from %q", g, f)
 	}
 }
+
+func TestNestedFences(t *testing.T) {
+	doc := "````md\n```sh\nx\n```\n- [ ] in code\n````\n\n```sh\n```sh is no end\n- [ ] in code too\n```\n\n## Inbox\n\n- [ ] real\n"
+	items := Parse(File, []byte(doc))
+	if len(items) != 1 || items[0].Text != "real" {
+		t.Errorf("todos = %+v", items)
+	}
+	in := "````\n```\n## Inbox\n```\n````\n\n## Inbox\n\n- [ ] a\n"
+	if out, _ := addTo(File, []byte(in), Inbox, "- [ ] b"); string(out) != in+"- [ ] b\n" {
+		t.Errorf("added:\n%s", out)
+	}
+}

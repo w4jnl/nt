@@ -296,6 +296,7 @@ func TestAppendTo(t *testing.T) {
 		{"", "B", "", "B\n"},
 		{"# T\n\n## A\n\ntext\n\n### Sub\n\ns\n\n## B\n\nb\n", "new", "A", "# T\n\n## A\n\ntext\n\n### Sub\n\ns\n\nnew\n\n## B\n\nb\n"},
 		{"## A\n\n```\n## B\n```\n", "x", "## A", "## A\n\n```\n## B\n```\n\nx\n"},
+		{"## A\n\n````\n```\n## B\n```\n````\n\n## B\n", "x", "B", "## A\n\n````\n```\n## B\n```\n````\n\n## B\n\nx\n"},
 		{"## Log\n", "- 10:00 x", "Log", "## Log\n\n- 10:00 x\n"},
 	} {
 		got, err := appendTo(tc.doc, tc.add, tc.heading)
@@ -444,14 +445,16 @@ func TestJournalAndTodos(t *testing.T) {
 		t.Errorf("todo_add = %v", added)
 	}
 	ok(t, s, "todo_add", M{"text": "Send the invoice", "folder": "work"})
-	if got := ok(t, s, "todo_change", M{"todo": "plumber", "action": "start"}); got["in_progress"] != true {
-		t.Errorf("start = %v", got)
+	started := ok(t, s, "todo_change", M{"todo": "plumber", "action": "start"})
+	if started["in_progress"] != true {
+		t.Errorf("start = %v", started)
 	}
+	refused(t, s, "todo_change", M{"todo": added["todo"], "action": "remove"}, "changed since it was listed, and nothing is written: todo_list")
 	list := ok(t, s, "todo_list", M{})["todos"].([]any)
 	if len(list) != 2 || list[0].(map[string]any)["text"] != "Call the plumber" {
 		t.Errorf("todo_list = %v", list)
 	}
-	if got := ok(t, s, "todo_change", M{"todo": added["todo"], "action": "due", "when": "none"}); got["due"] != nil {
+	if got := ok(t, s, "todo_change", M{"todo": started["todo"], "action": "due", "when": "none"}); got["due"] != nil {
 		t.Errorf("due none = %v", got)
 	}
 	ok(t, s, "todo_change", M{"todo": "invoice", "action": "done"})
@@ -719,5 +722,94 @@ func TestInstructionsCarryThePersonsStyle(t *testing.T) {
 	}
 	if in := init(&Server{ReadOnly: true}); strings.Contains(in, "note_append") && strings.Contains(in, "a note named style.md") {
 		t.Errorf("a server that only reads says how to write style.md")
+	}
+}
+
+// TestTwoTodosRemovedFromOneList: the names one list gave hold for the changes after it.
+func TestTwoTodosRemovedFromOneList(t *testing.T) {
+	root := repo(t, "")
+	s := &Server{}
+	put(t, filepath.Join(root, "todo.md"), "- [ ] A\n- [ ] B\n- [ ] KEEP\n")
+	list := ok(t, s, "todo_list", M{})["todos"].([]any)
+	for _, i := range []int{0, 1} {
+		ok(t, s, "todo_change", M{"todo": list[i].(map[string]any)["todo"], "action": "remove"})
+	}
+	if got := get(t, filepath.Join(root, "todo.md")); got != "- [ ] KEEP\n" {
+		t.Errorf("left: %q", got)
+	}
+}
+
+// TestHiddenUnderAnotherName: no other letter case, link or name that becomes a slug leads into a
+// hidden folder, or lets the server write what nt compiles.
+func TestHiddenUnderAnotherName(t *testing.T) {
+	root := repo(t, "[mcp]\nhide = [\"private/health\"]\n")
+	s := &Server{}
+	const note = "private/health/2026-11-01-scan.md"
+	put(t, filepath.Join(root, note), "# Scan\n\nsecret\n")
+	put(t, filepath.Join(root, "work/a.md"), "# A\n")
+	put(t, filepath.Join(root, "agents/2026/r.md"), "# R\n")
+	for name, to := range map[string]string{"link": "private/health", "work/link.md": "../" + note, "reports": "agents"} {
+		if err := os.Symlink(to, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const kept = "kept from the Claude app"
+	folders := []string{"link"}
+	if _, err := os.Stat(filepath.Join(root, "PRIVATE")); err == nil { // a file system that does not see case
+		folders = append(folders, "Private/Health", "private/HEALTH")
+		refused(t, s, "note_append", M{"path": "Agents/2026/r.md", "text": "x"}, "nt compiles")
+		if got := ok(t, s, "note_read", M{"path": "WORK/A.md"}); got["path"] != "work/a.md" {
+			t.Errorf("a note in another case: %v", got)
+		}
+	}
+	for _, f := range folders {
+		n := f + "/2026-11-01-scan.md"
+		for tool, args := range map[string]M{
+			"list": {"folder": f}, "note_read": {"path": n}, "todo_list": {"folder": f},
+			"note_new": {"title": "X", "folder": f}, "note_append": {"path": n, "text": "x"}, "note_write": {"path": n, "text": "x", "sha": "x"},
+			"todo_add": {"text": "x", "folder": f}, "folder_new": {"path": f + "/new"}, "move": {"from": n, "to": "work/"},
+			"rename": {"path": n, "name": "Y"}, "remove": {"path": n},
+		} {
+			refused(t, s, tool, args, kept)
+		}
+		refused(t, s, "move", M{"from": "work/a.md", "to": f + "/"}, kept)
+	}
+	refused(t, s, "note_read", M{"path": "work/link.md"}, kept)
+	if got, _ := json.Marshal(ok(t, s, "list", M{"recursive": true})); strings.Contains(string(got), "link") {
+		t.Errorf("list names a link into the hidden folder: %s", got)
+	}
+	refused(t, s, "note_append", M{"path": "reports/2026/r.md", "text": "x"}, "nt compiles")
+
+	// a name that becomes the hidden folder's slug
+	put(t, os.Getenv("NT_CONFIG"), "[mcp]\nhide = [\"my-diary\"]\n")
+	for tool, args := range map[string]M{"note_new": {"title": "X", "folder": "My Diary!"}, "folder_new": {"path": "My Diary!/x"}, "todo_add": {"text": "x", "folder": "My Diary!"}} {
+		refused(t, s, tool, args, kept)
+	}
+	if _, err := os.Stat(filepath.Join(root, "my-diary")); err == nil {
+		t.Error("the hidden folder was made")
+	}
+}
+
+func TestPlansAndSyncsCountHiddenNotes(t *testing.T) {
+	root := repo(t, "[mcp]\nhide = [\"private/health\"]\n")
+	s := &Server{}
+	put(t, filepath.Join(root, "work/plan.md"), "# Plan\n")
+	put(t, filepath.Join(root, "work/b.md"), "[p](plan.md)\n")
+	put(t, filepath.Join(root, "private/health/d.md"), "[p](../../work/plan.md)\n")
+	for tool, args := range map[string]M{"move": {"from": "work/plan.md", "to": "other/", "dry_run": true}, "rename": {"path": "work/plan.md", "name": "X", "dry_run": true}} {
+		p := ok(t, s, tool, args)
+		if notes, _ := json.Marshal(p["notes_with_links"]); string(notes) != `["work/b.md"]` || p["hidden_notes_with_links"] != 1.0 || p["links_fixed"] != 2.0 {
+			t.Errorf("%s = %v", tool, p)
+		}
+	}
+	st, err := scope{hide: []string{"private/health"}}.synced([]byte(`{"state": "synced", "conflicts": ["private/health/d.conflict-x.md", "work/e.md"], "skipped": ["Private/health/big.mov"]}`))
+	if got, _ := json.Marshal(st); err != nil || string(got) != `{"conflicts":["work/e.md"],"hidden_conflicts":1,"hidden_skipped":1,"skipped":[],"state":"synced"}` {
+		t.Errorf("sync = %s, %v", got, err)
+	}
+}
+
+func TestTagsKeepTheirHierarchy(t *testing.T) {
+	if got := withTags("---\ntitle: T\n---\n", []string{"#Work/Q3 plan", "caf\u00e9", "/", "a//b"}); got != "---\ntitle: T\ntags: [work/q3-plan, cafe, a/b]\n---\n" {
+		t.Errorf("tags:\n%s", got)
 	}
 }

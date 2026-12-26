@@ -123,11 +123,14 @@ print(*[c["state"] for c in json.load(sys.stdin)["checks"] if c["check"] == "rep
 H=$T/home; mkdir -p "$H/.claude" "$H/.copilot/hooks"
 printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/opt/flok hook claude"},{"type":"command","command":"/usr/local/bin/nt agent turn","timeout":10}]}],"SessionStart":[{"hooks":[{"type":"command","command":"/usr/local/bin/nt agent start","timeout":10}]}]}}' > "$H/.claude/settings.json"
 printf '{"version":1,"hooks":{"agentStop":[{"type":"command","bash":"/usr/local/bin/nt agent turn --agent copilot-cli"}]}}' > "$H/.copilot/hooks/nt.json"
-I() { HOME=$H XDG_DATA_HOME=$H/.local/share NT_CONFIG=$T/a.toml NT_STATE=$T/i.state "$BIN" "$@"; }
+I() { HOME=$H FLOK_CONFIG=$H/flok.toml XDG_DATA_HOME=$H/.local/share NT_CONFIG=$T/a.toml NT_STATE=$T/i.state "$BIN" "$@"; }
 check() { I doctor --json 2>/dev/null | python3 -c 'import sys, json
 print(*[c["state"] for c in json.load(sys.stdin)["checks"] if c["check"] == sys.argv[1]])' "$1"; }
 expect "doctor warns about nt's old hooks" '^warn$' "$(check hooks)"
-expect "and that no session gets a report here" '^warn$' "$(check reports)"
+# a machine whose flok does not import has its reports from the one whose flok drives it
+expect "no warning for reports where flok's [notes] is off" '^ok$' "$(check reports)"
+printf '[notes]\ncommand = "nt"\n' > "$H/flok.toml"
+expect "but one where it is on and no session gets a report" '^warn$' "$(check reports)"
 rc=0; out=$(I install --hooks 2>&1) || rc=$?
 expect "install --hooks says flok writes the reports" '^2:nt: install: .*flok writes the session reports' "$rc:$out"
 I uninstall --hooks >/dev/null

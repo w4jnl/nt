@@ -18,18 +18,20 @@ printf -- '---\ntitle: Old day\ndate: 2025-12-31\ntype: daily\n---\n\n# Old day\
 sed -i.bak 's/^pins = \[\]/pins = ["work", "tech"]/' "$N/.nt/config.toml" && rm "$N/.nt/config.toml.bak"
 "$BIN" sync >/dev/null 2>&1
 
+# it takes a moment, as an editor does: Bubble Tea can lose its redraw when one is gone in 1 ms
 cat > "$T/editor.sh" <<ED
 #!/bin/sh
+sleep 0.2
 for f; do :; done
 printf '%s\n' "\$f" > "$T/edited"
 printf 'Written in the editor.\n' >> "\$f"
 ED
 chmod +x "$T/editor.sh"
-# the clipboard is a stand-in that keeps what it is given
+# the clipboard is a stand-in that keeps what it is given (on Linux xclip, which DISPLAY asks for)
 mkdir -p "$T/bin"
 for c in pbcopy wl-copy xclip; do printf '#!/bin/sh\ncat > "%s/copied"\n' "$T" > "$T/bin/$c"; chmod +x "$T/bin/$c"; done
 start() { S kill-server 2>/dev/null || true
-  S new-session -d -s e2e -x "${1:-120}" -y 30 -c "$T" "env PATH='$T/bin:$PATH' VISUAL= EDITOR='$T/editor.sh' NT_CONFIG='$NT_CONFIG' NT_STATE='$NT_STATE' '$BIN'"
+  S new-session -d -s e2e -x "${1:-120}" -y 30 -c "$T" "env PATH='$T/bin:$PATH' DISPLAY=:0 WAYLAND_DISPLAY= VISUAL= EDITOR='$T/editor.sh' NT_CONFIG='$NT_CONFIG' NT_STATE='$NT_STATE' '$BIN'"
   expect_soon "the browser starts" '\[nt\]' capture; }
 key() { S send-keys -t e2e "$@"; }
 footer() { capture | tail -1; }
@@ -87,7 +89,9 @@ expect_soon "ctrl-p finds notes by title" 'Project plan' capture
 key Enter
 expect_soon "enter goes to the note" '▎.*Project plan' capture
 key '?'
-expect_soon "? shows the keys" 'this help' capture
+expect_soon "? shows the keys" 'open a folder or note' capture
+key G
+expect_soon "and scrolls to the last ones" 'this help' capture
 key '?'
 
 remote_files() { git -C "$T/remote.git" ls-tree -r --name-only main; }

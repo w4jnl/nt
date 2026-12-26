@@ -137,9 +137,9 @@ func plainText(n ast.Node, src []byte) string {
 // paragraph with place. The paragraph becomes a marker word before Glamour runs; afterwards the
 // line that holds the marker is replaced by the image's rows, at the marker's indent. Fenced
 // code blocks (code.go), tables (table.go) and alerts (alert.go) go the same way, drawn by nt,
-// with or without a placer.
+// with or without a placer. What would drive the terminal is left out first (Clean).
 func (r *Renderer) RenderImages(note []byte, place Placer) (string, error) {
-	_, body := SplitFrontmatter(note)
+	_, body := SplitFrontmatter([]byte(Clean(string(note))))
 	width := max(1, r.width-2*r.margin)
 	nonce := markerNonce(body)
 	src := body
@@ -150,6 +150,7 @@ func (r *Renderer) RenderImages(note []byte, place Placer) (string, error) {
 	for _, m := range marks {
 		splice(m.start, m.end, "\n"+m.marker+"\n") // a fence or a table can follow a paragraph's last line; the marker must not
 	}
+	src = []byte(cleanRefs(string(src)))
 	var blocks []imageBlock
 	if place != nil {
 		blocks = imageBlocks(src)

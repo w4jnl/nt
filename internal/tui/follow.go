@@ -191,9 +191,7 @@ const historyMax = 50
 // to it.
 func (b *browser) follow(dest string) tea.Cmd {
 	if mdparse.External(dest) {
-		b.say("opened "+dest, false)
-		openDetached(osOpener(), dest)
-		return nil
+		return b.openOutside(dest, dest)
 	}
 	p, anchor, ok := mdparse.Resolve(b.showing, dest)
 	if !ok {
@@ -224,11 +222,9 @@ func (b *browser) follow(dest string) tea.Cmd {
 		}
 		return cmd
 	case imageExt[strings.ToLower(path.Ext(p))]:
-		return openImage(b.o.Machine.ImageViewer, b.o.Bin, b.v.Abs(p))
+		return b.openPicture(b.v.Abs(p))
 	}
-	b.say("opened "+p, false)
-	openDetached(osOpener(), b.v.Abs(p))
-	return nil
+	return b.openOutside(b.v.Abs(p), p)
 }
 
 var imageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".svg": true}

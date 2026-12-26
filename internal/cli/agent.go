@@ -179,11 +179,11 @@ func runDigest(args []string) int {
 	for _, l := range lines {
 		if l.Project != project {
 			project = l.Project
-			lipgloss.Println(st.Text.Render(project))
+			lipgloss.Println(st.Text.Render(clean(project)))
 		}
 		s := theme.State(l.Status)
-		mark := lipgloss.NewStyle().Foreground(pal.Color(s)).Render(theme.Glyph(s, 0) + " " + l.Status)
-		lipgloss.Println("  " + mark + st.Muted.Render(" · "+l.Agent+" · "+l.Host+" · ") + st.Text.Render(l.Summary) + st.Faint.Render("  "+l.Rel))
+		mark := lipgloss.NewStyle().Foreground(pal.Color(s)).Render(theme.Glyph(s, 0) + " " + clean(l.Status))
+		lipgloss.Println("  " + mark + st.Muted.Render(" · "+clean(l.Agent)+" · "+clean(l.Host)+" · ") + st.Text.Render(clean(l.Summary)) + st.Faint.Render("  "+l.Rel))
 	}
 	verb := "unchanged"
 	if changed {

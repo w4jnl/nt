@@ -37,7 +37,7 @@ func runStyle(args []string) int {
 		if i > 0 {
 			fmt.Println()
 		}
-		fmt.Printf("<!-- %s -->\n%s\n", n.Rel, n.Text)
+		fmt.Printf("<!-- %s -->\n%s\n", clean(n.Rel), clean(n.Text))
 	}
 	return 0
 }

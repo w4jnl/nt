@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -106,7 +107,6 @@ type entry struct {
 	host      string // the machine an agent report is from: <host>--… in its name
 	title     string
 	journal   bool
-	started   time.Time // when an agent report's session began, its created
 
 	view string // today, todos, calendar, weekly or agents: a row of the home list
 	pin  bool   // a pinned folder in the home list
@@ -152,6 +152,9 @@ type picker struct {
 	ready  bool   // its todos are read
 	folder string // whose todo.md a todo added there goes to; "" is the root's
 
+	query string // the search the rows are of
+	enter bool   // enter was pressed before they came: the first is opened then
+
 	folders []string        // the move picker's folders, before what is typed filters them
 	day     string          // the todo list from the calendar: only the todos due or done that day
 	ticked  map[string]bool // the todos ticked since the list was read, by path:line
@@ -193,8 +196,9 @@ type browser struct {
 	searchSeq  int
 	searchStop context.CancelFunc
 
-	help bool
-	ask  *question // a yes-or-no question on the footer line
+	help    bool
+	helpTop int       // the first line of the help shown
+	ask     *question // a yes-or-no question on the footer line
 
 	todoSeq       int
 	todoAt        *todo.Item // the todo the due prompt is for
@@ -236,6 +240,7 @@ type (
 		todos []todo.Item
 	}
 	searchMsg struct {
+		query   string
 		words   string // the query without its #tag words
 		seq     int
 		matches []search.Match
@@ -405,72 +410,29 @@ var datePrefix = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})`)
 var reportHost = regexp.MustCompile(`^([a-z0-9]+(?:-[a-z0-9]+)*)--[a-z0-9-]+--[a-z0-9-]+--[a-z0-9-]+\.md$`)
 
 func listFolder(v *vault.Vault, dir string) []entry {
-	des, err := os.ReadDir(v.Abs(dir))
+	folders, notes, err := ops.List(v, dir)
 	if err != nil {
 		return nil
 	}
-	var dirs, notes []entry
+	var es []entry
 	inDaily := dir == v.Cfg.Folders.Daily || strings.HasPrefix(dir, v.Cfg.Folders.Daily+"/")
 	inAgents := dir == v.Cfg.Folders.Agents || strings.HasPrefix(dir, v.Cfg.Folders.Agents+"/")
-	for _, d := range des {
-		name := d.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		rel := path.Join(dir, name)
-		if d.IsDir() {
-			if name != "assets" {
-				dirs = append(dirs, entry{name: name, rel: rel, dir: true})
-			}
-			continue
-		}
-		if !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		head := readHead(v.Abs(rel))
-		e := entry{name: name, rel: rel, title: render.Title(head, v.Abs(rel))}
+	for _, rel := range folders {
+		es = append(es, entry{name: path.Base(rel), rel: rel, dir: true})
+	}
+	for _, rel := range notes {
+		name := path.Base(rel)
+		e := entry{name: name, rel: rel, title: ops.TitleOf(v.Abs(rel))}
 		if m := datePrefix.FindStringSubmatch(name); m != nil {
 			e.date = m[1]
 			e.journal = inDaily && name == m[1]+".md"
 		}
 		if m := reportHost.FindStringSubmatch(name); m != nil && inAgents {
 			e.host = m[1]
-			e.started = created(head)
 		}
-		notes = append(notes, e)
+		es = append(es, e)
 	}
-	sort.Slice(dirs, func(i, j int) bool { return vault.FolderBefore(dirs[i].name, dirs[j].name) })
-	sort.Slice(notes, func(i, j int) bool {
-		a, b := notes[i], notes[j]
-		switch {
-		case inAgents && (a.name == "README.md") != (b.name == "README.md"):
-			return a.name == "README.md" // the day's digest above its reports
-		case !a.started.Equal(b.started):
-			return a.started.After(b.started) // the latest session first
-		}
-		return a.name > b.name
-	})
-	return append(dirs, notes...)
-}
-
-// readHead is the first 4 KB of a note: enough for its frontmatter and its title.
-func readHead(p string) []byte {
-	f, err := os.Open(p)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	head := make([]byte, 4096)
-	n, _ := f.Read(head)
-	return head[:n]
-}
-
-func titleOf(p string) string { return render.Title(readHead(p), p) }
-
-// created is the time in a note's frontmatter created key; zero when there is none.
-func created(head []byte) time.Time {
-	t, _ := time.Parse(time.RFC3339, render.Field(head, "created"))
-	return t
+	return es
 }
 
 func (b *browser) selected() (entry, bool) {
@@ -682,6 +644,7 @@ func (b *browser) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return b, b.p.sendImages()
 	case tea.WindowSizeMsg:
 		b.width, b.height = msg.Width, msg.Height
+		b.fit()
 		b.layout()
 		b.p.render()
 		return b, b.p.sendImages()
@@ -804,6 +767,9 @@ func (b *browser) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if b.input != nil {
 			return b, b.inputKey(msg)
 		}
+		if b.help && b.helpKey(msg) {
+			return b, nil
+		}
 		if b.p.hints != nil {
 			return b, b.hintKey(msg)
 		}
@@ -838,7 +804,7 @@ func (b *browser) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (b *browser) mouse(msg tea.MouseMsg) tea.Cmd {
 	m := msg.Mouse()
 	lw, split := b.listWidth(), !b.full && !b.narrow()
-	onNote := b.full || split && m.X > lw+1
+	onNote := b.full && b.pick == nil || split && m.X > lw+1
 	row := m.Y - 2 // under the brand line and the rule
 	switch msg.(type) {
 	case tea.MouseMotionMsg:
@@ -869,6 +835,8 @@ func (b *browser) mouse(msg tea.MouseMsg) tea.Cmd {
 		d := map[tea.MouseButton]int{tea.MouseWheelDown: 1, tea.MouseWheelUp: -1}[m.Button]
 		switch {
 		case d == 0:
+		case b.help && (onNote || b.narrow()):
+			b.helpTop = max(0, b.helpTop+3*d) // helpText keeps it within the help
 		case onNote && b.set != nil:
 			b.settingMove(d)
 		case onNote && b.tv != nil:
@@ -891,6 +859,8 @@ func (b *browser) mouse(msg tea.MouseMsg) tea.Cmd {
 	switch {
 	case split && m.X >= lw-1 && m.X <= lw+1:
 		b.dragging = true
+		return nil
+	case b.help && (onNote || b.narrow()):
 		return nil
 	case onNote && b.set != nil:
 		return b.settingsClick(row)
@@ -1057,7 +1027,7 @@ func (b *browser) key(k tea.KeyPressMsg) tea.Cmd {
 		case "G", "end":
 			b.p.vp.GotoBottom()
 			return nil
-		case "space", "pgdown", "ctrl+d", "ctrl+f":
+		case "space", "pgdown", "ctrl+d":
 			b.p.vp.HalfPageDown()
 			return nil
 		case "pgup", "ctrl+u", "ctrl+b":
@@ -1094,9 +1064,6 @@ func (b *browser) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "left", "h", "backspace":
 		return b.up()
-	case "esc":
-		b.help = false
-		return nil
 	case "t":
 		return b.today()
 	case "~":
@@ -1183,7 +1150,7 @@ func (b *browser) key(k tea.KeyPressMsg) tea.Cmd {
 		b.list()
 		return tea.Batch(b.loadNow(), b.reindex())
 	case "?":
-		b.help = !b.help
+		b.help, b.helpTop = true, 0
 		return nil
 	}
 	return nil
@@ -1202,14 +1169,28 @@ func (b *browser) enter() tea.Cmd {
 	if e.dir {
 		return b.openFolder(e.rel)
 	}
+	return b.focusNote()
+}
+
+// focusNote gives the note the keys, and on a narrow screen the whole screen.
+func (b *browser) focusNote() tea.Cmd {
 	b.focus = onPreview
-	if b.narrow() {
+	if b.narrow() && !b.full {
 		b.full = true
 		b.layout()
 		b.p.render()
 		return b.p.sendImages()
 	}
 	return nil
+}
+
+// fit gives what has the keys the whole screen when the screen got narrow, so keys never go to
+// a pane that is not shown, and both panes again when it got wide.
+func (b *browser) fit() {
+	b.full = b.narrow() && (b.focus == onPreview || b.set != nil || b.tv != nil)
+	if b.set != nil {
+		b.set.full = b.full && b.focus != onPreview
+	}
 }
 
 // askDelete asks before deleting the selected row: a note with the images no other note uses,
@@ -1484,6 +1465,12 @@ func (b *browser) inputKey(k tea.KeyPressMsg) tea.Cmd {
 		}
 		text := strings.TrimSpace(b.input.Value())
 		kind := b.inputKind
+		if p := b.pick; kind == "search" && p != nil && p.query != text && text != "" {
+			// the rows are an earlier query's, or none yet: search now, and open the first line when
+			// they arrive (searched)
+			p.enter = true
+			return b.runSearch(b.input.Value(), 0)
+		}
 		b.closeInput()
 		switch kind {
 		case "add":
@@ -1503,9 +1490,9 @@ func (b *browser) inputKey(k tea.KeyPressMsg) tea.Cmd {
 			}
 			return b.p.sendImages()
 		case "new":
-			folder, now := b.noteFolder(), b.v.Now()
+			v, folder, now := b.frozen(), b.noteFolder(), b.v.Now()
 			return func() tea.Msg {
-				rel, err := b.v.NewNote(text, folder, now)
+				rel, err := v.NewNote(text, folder, now)
 				return notedMsg{rel, err}
 			}
 		case "search", "find":
@@ -1553,7 +1540,8 @@ func (b *browser) inputChanged() tea.Cmd {
 		b.hit = b.p.hitFrom()
 		b.noteHit()
 	case "search":
-		return b.runSearch(b.input.Value())
+		b.pick.enter = false
+		return b.runSearch(b.input.Value(), searchPause)
 	case "find":
 		return b.findTitles()
 	case "move":
@@ -1584,9 +1572,15 @@ func (b *browser) noteHit() {
 	}
 }
 
-// runSearch starts rg for query after a short pause, so fast typing runs one search, not one
-// per key; a newer search cancels the one running.
-func (b *browser) runSearch(query string) tea.Cmd {
+// searchPause is how long typing rests before a search starts.
+const searchPause = 120 * time.Millisecond
+
+// maxHits is how many lines a search lists.
+const maxHits = 500
+
+// runSearch starts rg for query after pause, so fast typing runs one search, not one per key; a
+// newer search cancels the one running.
+func (b *browser) runSearch(query string, pause time.Duration) tea.Cmd {
 	b.searchSeq++
 	seq := b.searchSeq
 	if b.searchStop != nil {
@@ -1596,12 +1590,12 @@ func (b *browser) runSearch(query string) tea.Cmd {
 	b.searchStop = stop
 	root := b.v.Root
 	_, words := search.Split(query)
-	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
+	return tea.Tick(pause, func(time.Time) tea.Msg {
 		if strings.TrimSpace(query) == "" || ctx.Err() != nil {
-			return searchMsg{seq: seq}
+			return searchMsg{seq: seq, query: query}
 		}
 		m, err := search.Search(ctx, root, query)
-		return searchMsg{seq: seq, matches: m, err: err, words: words}
+		return searchMsg{seq: seq, query: query, matches: m, err: err, words: words}
 	})
 }
 
@@ -1613,17 +1607,30 @@ func (b *browser) searched(msg searchMsg) tea.Cmd {
 		b.say(msg.err.Error(), true)
 	}
 	var items []pickItem
+	more := false
 	for _, m := range msg.matches {
 		if todo.IsTask(m.Text) {
 			continue // a task line is the todo view's to find (/ there)
 		}
-		items = append(items, pickItem{label: strings.TrimSpace(m.Text), hint: m.Path, kind: "note", target: m.Path, line: m.Line, find: msg.words})
-		if len(items) >= 500 {
+		if len(items) == maxHits {
+			more = true
 			break
 		}
+		items = append(items, pickItem{label: strings.TrimSpace(m.Text), hint: m.Path, kind: "note", target: m.Path, line: m.Line, find: msg.words})
 	}
 	b.pick.items, b.pick.sel, b.pick.top = items, 0, 0
 	b.pick.title = "search · " + plural(len(items), "line")
+	if more {
+		b.pick.title = "search · the first " + strconv.Itoa(maxHits) + " lines"
+	}
+	b.pick.query = strings.TrimSpace(msg.query)
+	if b.pick.enter { // enter was pressed before the rows were there
+		b.pick.enter = false
+		if len(items) > 0 {
+			b.closeInput()
+			return b.choose()
+		}
+	}
 	return b.followPick()
 }
 
@@ -1807,11 +1814,9 @@ func (b *browser) choose() tea.Cmd {
 		}
 		return nil
 	case "url":
-		b.say("opened "+it.target, false)
-		openDetached(osOpener(), it.target)
-		return nil
+		return b.openOutside(it.target, it.target)
 	case "image":
-		return openImage(b.o.Machine.ImageViewer, b.o.Bin, it.target)
+		return b.openPicture(it.target)
 	case "missing":
 		b.say(it.hint+": the link points to nothing", true)
 	case "folder":
@@ -1834,21 +1839,41 @@ func (b *browser) scrollTo(it pickItem) {
 // openImage opens a picture full size: viewer (image_viewer from the config), else Quick Look on
 // macOS, xdg-open on a Linux desktop, and chafa through bin, nt itself, in the terminal
 // everywhere else (docs/design.md §5).
-func openImage(viewer, bin, f string) tea.Cmd {
+func openImage(viewer, bin, f string) (tea.Cmd, error) {
 	if v := strings.Fields(viewer); len(v) > 0 {
-		openDetached(v, f)
-		return nil
+		return nil, openDetached(v, f)
 	}
 	switch {
 	case runtime.GOOS == "darwin":
-		openDetached([]string{"qlmanage", "-p"}, f)
+		return nil, openDetached([]string{"qlmanage", "-p"}, f)
 	case os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "":
-		openDetached([]string{"xdg-open"}, f)
-	default:
-		return tea.ExecProcess(exec.Command(bin, "_image", f), func(err error) tea.Msg { return editedMsg{err} })
+		return nil, openDetached([]string{"xdg-open"}, f)
 	}
+	return tea.ExecProcess(exec.Command(bin, "_image", f), func(err error) tea.Msg { return editedMsg{err} }), nil
+}
+
+// openPicture opens a picture as openImage does, and says so when its program does not start.
+func (b *browser) openPicture(f string) tea.Cmd {
+	cmd, err := openImage(b.o.Machine.ImageViewer, b.o.Bin, f)
+	if err != nil {
+		b.say(err.Error()+": set image_viewer to a program that is", true)
+	}
+	return cmd
+}
+
+// openOutside opens target, a URL or a file, with the OS and says so, naming it name; where the
+// OS's opener is not there, as on a server, it is copied to open elsewhere.
+func (b *browser) openOutside(target, name string) tea.Cmd {
+	if err := openDetached(opener(), target); err != nil {
+		b.say(err.Error()+": copied "+name, true)
+		return copyText(target)
+	}
+	b.say("opened "+name, false)
 	return nil
 }
+
+// opener is osOpener, a variable so tests can stand in for it.
+var opener = osOpener
 
 func osOpener() []string {
 	if runtime.GOOS == "darwin" {
@@ -1858,11 +1883,17 @@ func osOpener() []string {
 }
 
 // openDetached runs argv with arg, not waiting for it and not letting it write to the screen.
-func openDetached(argv []string, arg string) {
+// The error says which program did not start.
+func openDetached(argv []string, arg string) error {
 	c := exec.Command(argv[0], append(argv[1:], arg)...)
-	if c.Start() == nil {
-		go func() { _ = c.Wait() }()
+	if err := c.Start(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s is not installed", argv[0])
+		}
+		return fmt.Errorf("%s did not start: %w", argv[0], err)
 	}
+	go func() { _ = c.Wait() }()
+	return nil
 }
 
 // glow opens the note in glow's pager, in nt's style.
@@ -1892,7 +1923,7 @@ func (b *browser) sync() tea.Cmd {
 		return nil
 	}
 	b.syncing = true
-	v, dir, m := b.v, b.o.StateDir, b.o.Machine // copied: the settings list can change them meanwhile
+	v, dir, m := b.frozen(), b.o.StateDir, b.o.Machine // the settings list can change them meanwhile
 	run := func() tea.Msg {
 		st := gitsync.Run(v, gitsync.Options{Notify: gitsync.Notify, Digest: m.Digest, Weekly: m.Weekly, StateDir: dir,
 			Summary: weekly.Tool{Name: m.Summary.Tool, Model: m.Summary.Model}})
@@ -1902,6 +1933,13 @@ func (b *browser) sync() tea.Cmd {
 	return tea.Batch(run, func() tea.Msg { return spinMsg{} })
 }
 
+// frozen is the repository as it is now, for work off the screen's thread: a change in the
+// settings replaces the browser's config while that runs.
+func (b *browser) frozen() *vault.Vault {
+	v := *b.v
+	return &v
+}
+
 func (b *browser) synced(st gitsync.Status) tea.Cmd {
 	b.syncing = false
 	if st.State == "busy" {
@@ -1909,7 +1947,7 @@ func (b *browser) synced(st gitsync.Status) tea.Cmd {
 	}
 	b.status, b.hasStatus = st, true
 	b.statusMod = modTime(gitsync.StatusPath(b.o.StateDir))
-	if st.State == "error" {
+	if st.State == "error" || st.State == "auth" {
 		b.say("sync: "+st.Message, true)
 	}
 	if st.Merged || st.Committed > 0 {
@@ -1929,7 +1967,7 @@ func (b *browser) synced(st gitsync.Status) tea.Cmd {
 // the screen's thread.
 func (b *browser) reindex() tea.Cmd {
 	b.indexSeq++
-	seq, root, v := b.indexSeq, b.v.Root, b.v
+	seq, root, v := b.indexSeq, b.v.Root, b.frozen()
 	return func() tea.Msg {
 		ix := scan.Build(root)
 		ops.Stamp(ix, v, nil)

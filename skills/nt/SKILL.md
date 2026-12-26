@@ -102,15 +102,16 @@ go to `todo.md`, the root's or a folder's.
 
 - `nt todo [folder] --json`: the open todos, overdue first, in every note or under folder
   (`--done`: the done ones, `--all`: both); each has `rel`, `line`, `text`, `due`, `started`,
-  `in_progress`. The ones in progress come first.
+  `in_progress`, `hash`. The ones in progress come first.
 - `nt todo add "text" --due fri`: add one when the person asks you to remember something for
   them; `--in work` puts it in `work/todo.md`, `--section "Next week"` under that heading there (made
   when missing; Inbox otherwise). `--due` takes YYYY-MM-DD, today, tomorrow,
   mon…sun, +3d, +2w.
 - `nt todo done <todo>`, `nt todo start <todo>` (mark it in progress: do this when you begin
   working on it), `nt todo stop <todo>`, `nt todo due <todo> <when>` (`none` clears the date),
-  `nt todo undo <todo>`, `nt todo rm <todo>`: `<todo>` is `path:line` from the list, or words
-  from its text.
+  `nt todo undo <todo>`, `nt todo rm <todo>`: `<todo>` is `path:line@hash` from the list
+  (`rel`, `line` and `hash`: when the todo changed since, nothing is written; list again), or
+  words from its text. A change gives the todo a new hash, which `--json` prints.
 
 ## This session's report
 
@@ -131,6 +132,7 @@ EOF
 
 - `--status` is `done`, `blocked` or `failed` (or `in-progress` while the session runs).
 - The command finds the report by this session's working folder; `--session <id>` picks one.
+  When it says that two sessions are at work here, run it again with the id of yours.
   Each write replaces Done, Decisions and Open, so write the whole account each time.
 - Keep it short and factual, in Simplified Technical English as above. No secrets, tokens,
   passwords or transcripts: the notes are pushed to GitHub.

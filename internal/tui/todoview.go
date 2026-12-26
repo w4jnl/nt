@@ -35,7 +35,6 @@ type todoView struct {
 	scope   string          // the top-level folder whose todos show; "" is every note
 	filter  string          // the words typed after /: only the todos with them, in their text or their note's name, show
 	clicked bool            // the last click selected a row; a second one opens its note
-	full    bool            // the pane was given the whole screen for it (narrow screens)
 	pin     map[string]bool // whether a todo was due or in progress when the list was read: it is above the lists
 	place   todo.Place      // where the todo being typed goes: after the selected one, or the place chosen with tab
 	draft   string          // the todo's text while the places are open
@@ -245,14 +244,6 @@ func (tv *todoView) addTo() string {
 	return tv.folder
 }
 
-// topFolder is the top-level folder of a repository path, "" for a file at the root.
-func topFolder(rel string) string {
-	if i := strings.IndexByte(rel, '/'); i > 0 {
-		return rel[:i]
-	}
-	return ""
-}
-
 // scopes are what the todos can keep to: every note, then the folders with open todos, each
 // counting everything under it: a top-level folder with any, a deeper one when its own notes
 // have some, in nt's folder order; the scope in use stays even with none left.
@@ -346,7 +337,7 @@ func (b *browser) openTodoView() tea.Cmd {
 			b.tv.read(b.todoItems)
 		}
 		if b.narrow() && !b.full {
-			b.full, b.tv.full = true, true
+			b.full = true
 			b.layout()
 		}
 	}
@@ -356,7 +347,7 @@ func (b *browser) openTodoView() tea.Cmd {
 }
 
 func (b *browser) closeTodoView() tea.Cmd {
-	if b.tv.full {
+	if b.full {
 		b.full = false
 		b.layout()
 	}
@@ -473,8 +464,7 @@ func (b *browser) todoViewOpen(it todo.Item) tea.Cmd {
 	b.closeTodoView()
 	cmd := b.reveal(it.Path)
 	b.scrollTo(pickItem{line: it.Line, todo: &it})
-	b.focus = onPreview
-	return cmd
+	return tea.Batch(cmd, b.focusNote())
 }
 
 // todoViewLine is one line of the pane: a todo (an index of rows()), Done's heading, or text.

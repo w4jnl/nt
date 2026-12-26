@@ -17,6 +17,9 @@ struct AgendaTests {
         // an older nt without when and late still decodes
         let old = try JSONDecoder().decode(Todo.List.self, from: Data(#"{"todos": [{"rel": "todo.md", "line": 1, "done": false, "text": "x"}]}"#.utf8))
         #expect(old.todos[0].when == "" && !old.todos[0].late)
+        #expect(old.todos[0].name == "todo.md:1")
+        let named = try JSONDecoder().decode(Todo.List.self, from: Data(#"{"todos": [{"rel": "todo.md", "line": 1, "done": false, "text": "x", "hash": "3fa9c1"}]}"#.utf8))
+        #expect(named.todos[0].name == "todo.md:1@3fa9c1" && named.todos[0].id == "todo.md:1")
     }
 
     @Test func todosKeepToAFolderAtAnyDepth() throws {
@@ -182,6 +185,17 @@ struct TodoActionTests {
         await ws.setDue(domain, "none")
         #expect(read("todo.md").contains("- [ ] Renew the domain\n"))
         #expect(ws.flash.isEmpty && ws.trouble == nil)
+
+        // a line that came in above since the list was read: the todo ticked is still the one
+        // shown, and ticked back at once it is the one nt wrote
+        let spare = try #require(ws.todos.first { $0.text == "Order a spare disk" })
+        try read("homelab/todo.md").replacingOccurrences(of: "- [ ] Order", with: "- [ ] Dust the rack\n- [ ] Order")
+            .write(to: root.appending(path: "homelab/todo.md"), atomically: true, encoding: .utf8)
+        let ticked = try #require(await ws.setDone(spare, true))
+        #expect(read("homelab/todo.md").contains("- [ ] Dust the rack\n- [x] Order a spare disk done:"))
+        #expect(await ws.setDone(ticked, false) != nil)
+        #expect(read("homelab/todo.md").contains("- [ ] Dust the rack\n- [ ] Order a spare disk\n"))
+        #expect(ws.flash.isEmpty)
 
         // Todos in this note: off makes the note's task lines a checklist, on todos again
         #expect(ws.todosOn("homelab/2026-10-21-nas.md") && ws.todosOn("todo.md"))

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/w4jnl/nt/internal/vault"
 )
@@ -220,5 +221,25 @@ func TestParagraph(t *testing.T) {
 	long := strings.Repeat("A sentence. ", 200)
 	if got := paragraph(long); len(got) > summaryMax || !strings.HasSuffix(got, ".") {
 		t.Errorf("a long answer is cut to %d characters, ending %q", len(got), got[len(got)-5:])
+	}
+}
+
+func TestCutsAreAtCharacters(t *testing.T) {
+	long := "a" + strings.Repeat("\u00fc", 5000)
+	for name, tc := range map[string]struct {
+		got string
+		max int
+	}{
+		"bullet":    {strings.TrimPrefix(sections("**Done**\n- "+long), "**Done**\n\n- "), bulletMax + 1},
+		"paragraph": {sections(long), summaryMax + 1},
+		"cut":       {cut(long, 100), 102},
+	} {
+		if n := utf8.RuneCountInString(tc.got); !utf8.ValidString(tc.got) || n != tc.max {
+			t.Errorf("%s: %d characters, want %d; valid %v", name, n, tc.max, utf8.ValidString(tc.got))
+		}
+	}
+	short := strings.Repeat("\u00fc", 150)
+	if got := sections("**Done**\n- " + short); !strings.HasSuffix(got, short) {
+		t.Errorf("150 characters were cut: %q", got)
 	}
 }

@@ -19,6 +19,7 @@ var readClipboard = clip.Read
 // the editor to insert. Image data becomes PNG; a copied image file keeps its type and, without
 // --name, its name. --from takes the image from a file instead, as when one is dropped on a note.
 func runPaste(args []string) int {
+	given := args
 	args, asJSON := takeBool(args, "--json")
 	args, name, _, err := takeValue(args, "--name")
 	if err != nil {
@@ -27,6 +28,9 @@ func runPaste(args []string) int {
 	args, from, _, err := takeValue(args, "--from")
 	if err != nil {
 		return fail(fmt.Errorf("paste: %w", err))
+	}
+	if asJSON && from != "" {
+		return answer("paste", given, nil) // no clipboard, which only this machine's nt reads
 	}
 	pos, err := positional("paste", args)
 	if err != nil {

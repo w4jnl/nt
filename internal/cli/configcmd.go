@@ -25,8 +25,11 @@ func runConfig(args []string) int {
 			return runConfigEdit(args[1:])
 		}
 	}
-	args, asJSON := takeBool(args, "--json")
-	if pos, err := positional("config", args); err != nil {
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("config", args, nil)
+	}
+	if pos, err := positional("config", rest); err != nil {
 		return fail(err)
 	} else if len(pos) > 0 {
 		return fail(fmt.Errorf("config: %q is not get, set or edit", pos[0]))
@@ -34,13 +37,6 @@ func runConfig(args []string) int {
 	m, r, repoPath, err := ops.LoadBoth()
 	if err != nil {
 		return fail(err)
-	}
-	if asJSON {
-		settings, err := ops.Settings()
-		if err != nil {
-			return fail(err)
-		}
-		return printJSON(ops.SettingList{Settings: settings})
 	}
 	st := cliStyles(m)
 	w := 0
@@ -93,7 +89,7 @@ func runConfigGet(args []string) int {
 }
 
 // nt config set <key> <value…>: one setting, in the file it lives in. The words of the value
-// are one value: nt config set pins tech work.
+// are one value; of a list each is an item: nt config set pins tech work.
 func runConfigSet(args []string) int {
 	pos, err := positional("config set", args)
 	if err != nil {
@@ -106,7 +102,11 @@ func runConfigSet(args []string) int {
 	if !ok {
 		return fail(fmt.Errorf("config set: %q is not a setting; nt config lists them", pos[0]))
 	}
-	raw := strings.Join(pos[1:], " ")
+	sep := " "
+	if s.Kind == "list" {
+		sep = ","
+	}
+	raw := strings.Join(pos[1:], sep)
 	where, err := ops.SetSetting(s, raw)
 	if err != nil {
 		return fail(fmt.Errorf("config set: %w", err))
