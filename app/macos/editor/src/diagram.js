@@ -32,6 +32,7 @@ function theme() {
   return {
     startOnLoad: false,
     securityLevel: "strict",
+    suppressErrorRendering: true, // the widget says what is wrong; mermaid's own picture stays off the page
     theme: "base",
     darkMode: scheme().matches,
     fontFamily: v("--sans"),

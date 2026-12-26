@@ -40,40 +40,55 @@ export const hearingField = StateField.define({
     }),
 });
 
-// setFind gives the words a search found, "" when none. findField marks each place they occur,
-// in cm-hit (on-accent on accent), until the text changes or Escape clears them.
+// setFind gives the words to mark, {words, literal}; words is "" for none. A search's (nt s) are
+// a regular expression and stay until the text changes or Escape; the find bar's are literal and
+// stay while the bar is open, their places counted again when the text changes. findField keeps
+// them with their places, and marks each in cm-hit (on-accent on accent), the one the selection
+// is on in cm-hit-now too.
 export const setFind = StateEffect.define();
+const NO_FIND = { words: "", literal: false, hits: [] };
 export const findField = StateField.define({
-  create: () => "",
+  create: () => NO_FIND,
   update(v, tr) {
-    if (tr.docChanged) v = "";
-    for (const e of tr.effects) if (e.is(setFind)) v = e.value;
-    return v;
+    let { words, literal } = v;
+    if (tr.docChanged && !literal) words = "";
+    for (const e of tr.effects) if (e.is(setFind)) ({ words, literal = false } = e.value);
+    if (!words) return NO_FIND;
+    if (words === v.words && literal === v.literal && !tr.docChanged) return v;
+    return { words, literal, hits: findHits(tr.newDoc.toString(), words, literal) };
   },
   provide: (f) =>
-    EditorView.decorations.compute([f], (state) => {
-      const words = state.field(f);
-      if (!words) return Decoration.none;
-      const hit = Decoration.mark({ class: "cm-hit" });
-      return Decoration.set(findHits(state.doc.toString(), words).map(([a, b]) => hit.range(a, b)));
+    EditorView.decorations.compute([f, "selection"], (state) => {
+      const { hits } = state.field(f);
+      if (!hits.length) return Decoration.none;
+      return Decoration.set(hits.map(([a, b]) => (isNow(state, a, b) ? hitNow : hit).range(a, b)));
     }),
 });
+const hit = Decoration.mark({ class: "cm-hit" });
+const hitNow = Decoration.mark({ class: "cm-hit cm-hit-now" });
+
+// isNow says whether the hit from a to b is the one the selection is on.
+const isNow = (state, a, b) => state.selection.main.from === a && state.selection.main.to === b;
 
 // findHits is where words occur in text, [from, to] each, as rg finds them: a regular
 // expression, case ignored unless it has a capital; one that is no regular expression is taken
-// as written. #tag words keep a search to notes, so they are left out.
-export function findHits(text, words) {
-  const w = words
-    .split(/\s+/)
-    .filter((x) => x && !/^#\p{L}/u.test(x))
-    .join(" ");
+// as written. #tag words keep a search to notes, so they are left out. literal takes all of
+// words as written, for the find bar.
+export function findHits(text, words, literal = false) {
+  const w = literal
+    ? words
+    : words
+        .split(/\s+/)
+        .filter((x) => x && !/^#\p{L}/u.test(x))
+        .join(" ");
   if (!w) return [];
+  const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const flags = /\p{Lu}/u.test(w) ? "gu" : "giu";
   let re;
   try {
-    re = new RegExp(w, flags);
+    re = new RegExp(literal ? escaped : w, flags);
   } catch {
-    re = new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
+    re = new RegExp(escaped, flags);
   }
   const out = [];
   for (const m of text.matchAll(re)) if (m[0]) out.push([m.index, m.index + m[0].length]);
@@ -329,16 +344,20 @@ class CopyWidget extends WidgetType {
   }
 }
 
-// CheckWidget is a task's checkbox: ○ open, ◐ in progress (started:), ✓ done. A click asks the
-// app to tick it, an Option-click to start or stop it (the app knows the day).
+// CheckWidget is a task's checkbox: ○ open, ◐ in progress (started:), ✓ done, named after the
+// task's text. A click asks the app to tick it, an Option-click to start or stop it (the app
+// knows the day). While the note is for reading, Tab goes from box to box and Space ticks one;
+// while it is written, Tab indents and the box is text on the cursor's line.
 class CheckWidget extends WidgetType {
-  constructor(checked, started = false) {
+  constructor(checked, started = false, label = "", reading = false) {
     super();
     this.checked = checked;
     this.started = started;
+    this.label = label;
+    this.reading = reading;
   }
   eq(o) {
-    return o.checked === this.checked && o.started === this.started;
+    return o.checked === this.checked && o.started === this.started && o.label === this.label && o.reading === this.reading;
   }
   toDOM(view) {
     const s = document.createElement("span");
@@ -346,11 +365,16 @@ class CheckWidget extends WidgetType {
     s.textContent = this.checked ? "✓" : this.started ? "◐" : "○";
     s.setAttribute("role", "checkbox");
     s.setAttribute("aria-checked", String(this.checked));
-    if (this.started && !this.checked) s.setAttribute("aria-label", "In progress");
-    s.addEventListener("mousedown", (e) => {
+    s.setAttribute("aria-label", this.started && !this.checked ? `${this.label}, in progress` : this.label);
+    if (this.reading) s.tabIndex = 0;
+    const act = (e) => {
       e.preventDefault();
       if (view.state.readOnly) return;
       post({ type: e.altKey ? "start" : "toggle", line: view.state.doc.lineAt(view.posAtDOM(s)).number });
+    };
+    s.addEventListener("mousedown", act);
+    s.addEventListener("keydown", (e) => {
+      if (e.key === " ") act(e);
     });
     return s;
   }
@@ -428,14 +452,16 @@ class FrontmatterWidget extends WidgetType {
 // table, whose source then shows. While the note is for reading no click does that, so the
 // table would be one block that selects whole or not at all: there the mouse is the browser's
 // (ignoreEvent), which selects and copies the cells' text, and the widget follows its own links.
+// hits are the find's words in it, [from, to, now] from the table's start, marked in the cells.
 class TableWidget extends WidgetType {
-  constructor(head, aligns, rows, reading = false) {
+  constructor(head, aligns, rows, reading = false, hits = []) {
     super();
     this.head = head;
     this.aligns = aligns;
     this.rows = rows;
     this.reading = reading;
-    this.key = JSON.stringify([head, aligns, rows, reading]);
+    this.hits = hits;
+    this.key = JSON.stringify([head, aligns, rows, reading, hits]);
   }
   eq(o) {
     return o.key === this.key;
@@ -449,12 +475,19 @@ class TableWidget extends WidgetType {
         const c = document.createElement(tag);
         if (this.aligns[i]) c.style.textAlign = this.aligns[i];
         for (const p of parts) {
+          const text = marked(p, this.hits).map(([t, cls]) => {
+            if (!cls) return t;
+            const m = document.createElement("span");
+            m.className = cls;
+            m.textContent = t;
+            return m;
+          });
           if (p.t === "text") {
-            c.append(p.text);
+            c.append(...text);
             continue;
           }
           const s = document.createElement(p.t === "link" ? "span" : p.t === "code" ? "code" : p.t);
-          s.textContent = p.text;
+          s.append(...text);
           if (p.t === "code") s.className = "cm-icode";
           if (p.t === "link") {
             s.className = p.broken ? "cm-link cm-link-broken" : "cm-link";
@@ -492,32 +525,49 @@ class TableWidget extends WidgetType {
   }
 }
 
+// marked splits a run of a cell, {text, at}, into [text, class] pieces, the hits in it in cm-hit.
+export function marked({ text, at }, hits) {
+  const out = [];
+  let pos = 0;
+  for (const [a, b, now] of hits) {
+    const from = Math.max(a - at, pos);
+    const to = Math.min(b - at, text.length);
+    if (from >= to) continue;
+    if (from > pos) out.push([text.slice(pos, from), ""]);
+    out.push([text.slice(from, to), now ? "cm-hit cm-hit-now" : "cm-hit"]);
+    pos = to;
+  }
+  if (pos < text.length) out.push([text.slice(pos), ""]);
+  return out;
+}
+
 // cellParts is a table cell's content as the widget draws it: text, with code, em, strong,
-// del and link runs.
-function cellParts(doc, cell, broken) {
+// del and link runs, each with where its text starts from the table's start (at).
+function cellParts(doc, cell, broken, start) {
   const parts = [];
   let pos = cell.from;
   const text = (a, b) => {
-    if (b > a) parts.push({ t: "text", text: doc.sliceString(a, b) });
+    if (b > a) parts.push({ t: "text", text: doc.sliceString(a, b), at: a - start });
   };
   const inner = (n, markName) => {
     const m = n.getChildren(markName);
-    return doc.sliceString(m[0]?.to ?? n.from, m[1]?.from ?? n.to);
+    const from = m[0]?.to ?? n.from;
+    return { text: doc.sliceString(from, m[1]?.from ?? n.to), at: from - start };
   };
   for (let c = cell.firstChild; c; c = c.nextSibling) {
     text(pos, c.from);
     switch (c.name) {
       case "InlineCode":
-        parts.push({ t: "code", text: inner(c, "CodeMark") });
+        parts.push({ t: "code", ...inner(c, "CodeMark") });
         break;
       case "Emphasis":
-        parts.push({ t: "em", text: inner(c, "EmphasisMark") });
+        parts.push({ t: "em", ...inner(c, "EmphasisMark") });
         break;
       case "StrongEmphasis":
-        parts.push({ t: "strong", text: inner(c, "EmphasisMark") });
+        parts.push({ t: "strong", ...inner(c, "EmphasisMark") });
         break;
       case "Strikethrough":
-        parts.push({ t: "del", text: inner(c, "StrikethroughMark") });
+        parts.push({ t: "del", ...inner(c, "StrikethroughMark") });
         break;
       case "Link": {
         const marks = c.getChildren("LinkMark");
@@ -527,7 +577,7 @@ function cellParts(doc, cell, broken) {
           break;
         }
         const href = cleanDest(doc.sliceString(url.from, url.to));
-        parts.push({ t: "link", text: doc.sliceString(marks[0].to, marks[1].from), href, broken: broken.has(href) });
+        parts.push({ t: "link", text: doc.sliceString(marks[0].to, marks[1].from), at: marks[0].to - start, href, broken: broken.has(href) });
         break;
       }
       default:
@@ -617,7 +667,7 @@ const META = /\b(?:due|started|done):\d{4}-\d{2}-\d{2}\b/g;
 // buildDecorations is the preview of the whole note for its state: what is hidden, replaced or
 // styled. It reads only the state, so the tests run it without a screen.
 export function buildDecorations(state) {
-  const { path, broken, touch } = state.field(noteField);
+  const { path, broken, touch, reading } = state.field(noteField);
   const active = activeLines(state);
   const doc = state.doc;
   const fm = frontmatterRange(doc);
@@ -832,7 +882,7 @@ export function buildDecorations(state) {
       const checked = /\[[xX]\]/.test(doc.sliceString(marker.from, marker.to));
       const started = !checked && /\bstarted:\d{4}-\d{2}-\d{2}\b/.test(doc.sliceString(marker.to, task.to));
       if (on) add(mark("cm-syntax"), n.from, marker.to);
-      else add(Decoration.replace({ widget: new CheckWidget(checked, started) }), n.from, marker.to);
+      else add(Decoration.replace({ widget: new CheckWidget(checked, started, doc.sliceString(marker.to, task.to).replace(META, "").trim(), !!reading) }), n.from, marker.to);
       if (checked) add(mark("cm-done"), marker.to, task.to);
       return;
     }
@@ -898,7 +948,8 @@ const previewPlugin = ViewPlugin.fromClass(
     }
     update(u) {
       const effects = u.transactions.some((tr) => tr.effects.some((e) => e.is(setBroken) || e.is(setFocus) || e.is(setReading)));
-      if (u.docChanged || u.selectionSet || u.viewportChanged || effects || syntaxTree(u.startState) !== syntaxTree(u.state)) {
+      // not on a scroll: it is built from the state alone, for the whole note
+      if (u.docChanged || u.selectionSet || effects || syntaxTree(u.startState) !== syntaxTree(u.state)) {
         this.decorations = buildDecorations(u.state);
       }
     }
@@ -933,6 +984,7 @@ export const frontmatterField = StateField.define({
 // and cm-code lines); they are blocks, so their decorations come from a state field.
 export function blockDecorations(state) {
   const { broken, reading } = state.field(noteField);
+  const finds = state.field(findField, false)?.hits ?? [];
   const active = activeLines(state);
   const doc = state.doc;
   const fm = frontmatterRange(doc);
@@ -946,10 +998,12 @@ export function blockDecorations(state) {
       if ((fm && from < fm.to) || touches(state, active, from, to)) return false;
       const n = node.node;
       if (name === "Table") {
-        const cells = (r) => r.getChildren("TableCell").map((c) => cellParts(doc, c, broken));
+        const start = doc.lineAt(from).from;
+        const cells = (r) => r.getChildren("TableCell").map((c) => cellParts(doc, c, broken, start));
+        const hits = finds.filter(([a, b]) => b > start && a < to).map(([a, b]) => [a - start, b - start, isNow(state, a, b)]);
         const head = n.getChild("TableHeader");
         const delim = n.getChild("TableDelimiter");
-        replace(new TableWidget(head ? cells(head) : [], delim ? alignsOf(doc.sliceString(delim.from, delim.to)) : [], n.getChildren("TableRow").map(cells), reading || state.readOnly), from, to);
+        replace(new TableWidget(head ? cells(head) : [], delim ? alignsOf(doc.sliceString(delim.from, delim.to)) : [], n.getChildren("TableRow").map(cells), reading || state.readOnly, hits), from, to);
       } else if (name === "BlockMath") {
         replace(new MathWidget(mathSource(doc.sliceString(from, to), true), true), from, to);
       } else {
@@ -967,7 +1021,7 @@ export function blockDecorations(state) {
 export const blocksField = StateField.define({
   create: blockDecorations,
   update(deco, tr) {
-    if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(setFocus) || e.is(setReading) || e.is(setBroken)) || syntaxTree(tr.startState) !== syntaxTree(tr.state)) {
+    if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(setFocus) || e.is(setReading) || e.is(setBroken) || e.is(setFind)) || syntaxTree(tr.startState) !== syntaxTree(tr.state)) {
       return blockDecorations(tr.state);
     }
     return deco;

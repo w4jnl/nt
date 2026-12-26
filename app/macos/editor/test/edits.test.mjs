@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ChangeSet, EditorState, Text } from "@codemirror/state";
-import { clashes, dictated, headingLine, isDoubleTap, lineDiff, normalize, ownLine, paragraphAt, rebase, startTask, taskLine, toggleTask } from "../src/edits.js";
+import { clashes, dictated, headingLine, isDoubleTap, lineDiff, lineBreak, normalize, ownLine, paragraphAt, rebase, startTask, taskLine, toggleTask } from "../src/edits.js";
 
 // edit is the text after the person's changes, and those changes as a ChangeSet from base.
 function edit(base, ...specs) {
@@ -170,4 +170,11 @@ test("a double tap is two taps close in time and place", () => {
   assert.equal(isDoubleTap(first, { x: 104, y: 197, at: 1200 }), true);
   assert.equal(isDoubleTap(first, { x: 104, y: 197, at: 1500 }), false, "too late");
   assert.equal(isDoubleTap(first, { x: 180, y: 200, at: 1200 }), false, "elsewhere");
+});
+
+test("lineBreak is the one most of the note's lines end with", () => {
+  assert.equal(lineBreak("a\r\nb\r\n"), "\r\n");
+  assert.equal(lineBreak("a\nb\n"), "\n");
+  assert.equal(lineBreak("a\r\nb\nc\n"), "\n");
+  assert.equal(lineBreak("one line"), "\n");
 });
