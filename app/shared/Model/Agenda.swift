@@ -17,8 +17,13 @@ struct Todo: Decodable, Identifiable, Equatable, Sendable {
     var late: Bool
     let section: String // the heading above it
     let para: Int // its paragraph in the section, from 0: a blank line in the file starts the next
+    let hash: String // names its line as it was read; "" from an older nt
 
     var id: String { "\(rel):\(line)" }
+
+    /// name is the todo as nt takes it: with the hash nt changes this todo or none, also when
+    /// lines above it came or went since the list was read (docs/format.md §12).
+    var name: String { hash.isEmpty ? id : "\(id)@\(hash)" }
 
     /// pinned says the todo is listed above the lists: open, and due some day or in progress.
     /// The other open ones are under their list and section, as the file has them.
@@ -67,7 +72,7 @@ struct Todo: Decodable, Identifiable, Equatable, Sendable {
     var inProgress: Bool { !done && !started.isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case rel, line, done, text, due, when, late, started, section, para
+        case rel, line, done, text, due, when, late, started, section, para, hash
         case doneOn = "done_on"
     }
 
@@ -84,6 +89,7 @@ struct Todo: Decodable, Identifiable, Equatable, Sendable {
         late = try c.decodeIfPresent(Bool.self, forKey: .late) ?? false
         section = try c.decodeIfPresent(String.self, forKey: .section) ?? ""
         para = try c.decodeIfPresent(Int.self, forKey: .para) ?? 0
+        hash = try c.decodeIfPresent(String.self, forKey: .hash) ?? ""
     }
 
     struct List: Decodable {
