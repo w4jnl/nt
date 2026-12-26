@@ -1,0 +1,44 @@
+name: app
+
+# The Mac app's tests, which cover app/shared too: they run the app's model against the nt built
+# from this tree, so a change to a command the apps call is caught. Only when the apps or the Go
+# code they carry change: macOS runners are scarce. The iPhone app is tested on a Mac
+# (make ios-test), as it needs gomobile and libgit2 built first.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'app/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'mobile/**'
+      - 'go.mod'
+      - 'Makefile'
+      - '.github/workflows/app.yml'
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mac:
+    name: mac app
+    runs-on: macos-26 # the app needs macOS 26 to run, not only its Xcode
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: brew install xcodegen
+      - run: make mac-test
+      - name: what failed
+        if: failure()
+        run: |
+          r=$(ls -td app/macos/build/DerivedData/Logs/Test/*.xcresult | head -1)
+          xcrun xcresulttool get test-results summary --path "$r" | grep -E 'testName|failureText'

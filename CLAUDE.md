@@ -28,6 +28,7 @@ person's notes live in their own repository.
 - Every write to a notes repository is a temp file `.nt-tmp-*` renamed into place, under the
   repository lock `.git/nt.lock` (flock). Only `nt sync` runs git commands that change the
   repository, and it merges; it never rebases and never leaves conflict markers.
+- Anything dated lists the most recent first, in every client: nt, the browser, the apps, `--json`.
 - Voice in docs, help text and messages: technical, direct, short sentences; no emoji, no
   exclamation marks; `nt` always lowercase. States are lowercase words with their glyph, never
   colour alone. Errors say what is wrong and how to fix it.

@@ -248,8 +248,8 @@ func runView(args []string) int {
 	if verr == nil {
 		o.ImageViewer = m.ImageViewer
 	}
-	if verr == nil && strings.HasPrefix(path, v.Root+string(filepath.Separator)) {
-		o.Root = v.Root
+	if verr == nil && filepath.IsAbs(path) && !strings.HasPrefix(v.RelPath(path), "../") {
+		o.Path, o.Root = v.Abs(v.RelPath(path)), v.Root
 	} else if wd, err := os.Getwd(); err == nil {
 		o.Root = wd
 	}

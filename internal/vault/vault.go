@@ -34,6 +34,12 @@ func Open(root, host string) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
+	// a root that is itself a link is followed here: walking a folder does not follow it
+	if st, err := os.Lstat(abs); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = real
+		}
+	}
 	if st, err := os.Stat(filepath.Join(abs, ".git")); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("%s is not a notes repository (no .git folder): run nt init %s", abs, root)
 	}
@@ -66,13 +72,25 @@ func Find(m config.Machine) string {
 // Abs turns a repository path (slash-separated, relative to the root) into a file path.
 func (v *Vault) Abs(rel string) string { return filepath.Join(v.Root, filepath.FromSlash(rel)) }
 
-// RelPath turns a file path inside the repository into a repository path.
+// RelPath turns a file path inside the repository into a repository path. One that reaches the
+// repository through a link counts as inside it.
 func (v *Vault) RelPath(abs string) string {
 	r, err := filepath.Rel(v.Root, abs)
 	if err != nil {
 		return abs
 	}
+	if outside(r) {
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+			if in, err := filepath.Rel(v.Root, filepath.Join(dir, filepath.Base(abs))); err == nil && !outside(in) {
+				return filepath.ToSlash(in)
+			}
+		}
+	}
 	return filepath.ToSlash(r)
+}
+
+func outside(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // Day is the date an entry made at t belongs to: before day_starts it is still the previous

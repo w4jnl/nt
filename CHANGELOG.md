@@ -4,6 +4,58 @@ User-facing changes per release, newest first. `scripts/release.sh` refuses to t
 that has no section here and uses the section as the GitHub release notes, so every release
 updates this file first. Dates are the tag dates.
 
+## 0.9.11 (2026-12-26)
+
+The fixes of a full review: notes that could be lost no longer are, and nt says more clearly
+what is wrong. The nvim plugin works on nvim 0.13.
+
+**Update nt before nvim 0.13:** the plugin of 0.9.10 does not load there. After the update,
+`nt install --nvim` writes the new one.
+
+**Sync**
+- When over 20 files and a third of the notes are gone from the folder, nothing is committed or
+  pushed, and the error says how to go on. Moved notes do not count.
+- Two new states: `waiting`, a merge that waits for your editor to close, and `key refused`,
+  which used to say `offline`. Every client says when the last sync is over a day ago.
+- A dead connection ends after a while and no longer holds sync. A digest that cannot be written
+  no longer stops the backup. Sync's commits are never signed.
+- A notes folder that is itself a link lists its notes in the apps.
+
+**Terminal**
+- Wide letters (CJK, emoji) no longer crash `nt todo`, and columns line up. A note cannot send
+  escape sequences to the terminal.
+- Search lists the newest notes first and says when it stops at 500 lines. Enter before the
+  results are in opens the first one when it comes.
+- `nt <command> -h` works, help goes to stdout, and `--` ends the flags. In the browser help
+  scrolls, and `q` closes it without leaving nt.
+- `nt ls` leaves out `assets/`.
+
+**Todos, reports, agents and settings**
+- The apps and agents name a todo by its text as well as its line, so a line that moved is
+  still the right one, and a todo that changed meanwhile is not touched.
+- `mcp.hide` holds in any letter case and through links. Moves and syncs count hidden notes and
+  do not name them.
+- A report that is written again keeps your own headings, frontmatter and comments. `nt agent
+  write` without `--session` asks when two sessions run in one folder.
+- Settings that are lists split at commas, so a folder name can have a space:
+  `nt config set mcp.hide "a b"` is one folder. An empty or duplicate `daily`, `agents` or
+  `weekly` folder is an error.
+
+**Mac app**
+- Quit asks when a note is not saved. A note renamed or deleted elsewhere is kept as a new note
+  or closed, not written back under its old name. Today turns with the day.
+- What went wrong stays on screen until you dismiss it or it is put right.
+- The menus have Find Next and Previous, Rename, Move, Delete and Text Size.
+- Text in a table selects in reading mode. Find marks its words in tables and rings the one it
+  is on. A price before a formula no longer hides the formula.
+
+**iPhone and iPad**
+- A clone or a merge that iOS cuts off is made whole the next time; it could read as deleted
+  notes. A save no longer waits for the network.
+- Text follows the system's size, the note's too. Back shows a screen scrolled as it was.
+- A talk stays open until every line is in the journal, and says so when a call ends it.
+- A host key that changed can be trusted in Settings, after a confirmation.
+
 ## 0.9.10 (2026-11-25)
 
 - **Images on a host reached through tmux over ssh.** On a host you reach from a pane of tmux
