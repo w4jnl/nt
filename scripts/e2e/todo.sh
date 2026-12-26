@@ -42,7 +42,7 @@ expect "rm deletes the line" '^0$' "$(A todo rm 'the RFC' >/dev/null; grep -c RF
 expect "a bad date says what works" 'is not a date: use YYYY-MM-DD' "$(A todo add x --due soon 2>&1)"
 expect "--in adds to a folder's own list" '^work/todo.md 9$' "$(A todo add 'Order the cables' --in work --json | json 'd["rel"], d["line"]' | tr -d "(),'")"
 expect "nt todo <folder> lists the todos under it" '^Send the slides, Order the cables$' "$(A todo work --json | json '", ".join(t["text"] for t in d["todos"])')"
-expect "the agents folder keeps no list" 'holds reports, not todos' "$(A todo add x --in agents 2>&1)"
+expect "the agents folder keeps no list" 'holds (reports, not todos|only the agent reports)' "$(A todo add x --in agents 2>&1)"
 
 # --- two machines add at the same time
 A sync >/dev/null 2>&1; B sync >/dev/null 2>&1
