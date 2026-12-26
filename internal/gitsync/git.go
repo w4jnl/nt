@@ -2,12 +2,14 @@ package gitsync
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -23,15 +25,15 @@ type Git interface {
 	Stage(exclude []string) error                 // stage every change but temp files and the paths in exclude
 	Staged() ([]string, error)                    // the paths staged for the next commit
 	Commit(msg string) error                      // commit what is staged; "" finishes a merge with its own message
-	Fetch() error                                 // fetch origin, pruning; ErrOffline when it cannot reach it
-	Push(branch string, first bool) error         // push HEAD to origin/<branch> (first: set the upstream); ErrOffline, ErrRejected
+	Fetch() error                                 // fetch origin, pruning; ErrOffline, ErrAuth
+	Push(branch string, first bool) error         // push HEAD to origin/<branch> (first: set the upstream); ErrOffline, ErrAuth, ErrRejected
 	Merge(branch string) error                    // merge origin/<branch>, fast-forward when it can; conflicts stay in the index
 	Unmerged() (map[string]map[int]string, error) // conflicted path → index stage (1 base, 2 ours, 3 theirs) → blob id
 	Blob(id string) ([]byte, error)               // a blob's bytes
 	Take(path string, theirs bool) error          // the worktree's path from the index's theirs (3) or ours (2)
 	Add(paths ...string) error                    // stage these paths
 	Forget(path string) error                     // unstage and untrack path, when it is there
-	Count(rng string) int                         // commits in rng: "A..B", or "HEAD" for all of them
+	Count(rng string) (int, error)                // commits in rng: "A..B", or "HEAD" for all of them
 	Files() ([]string, error)                     // the tracked paths
 	History() ([]Entry, error)                    // every commit but the merges, newest first: when, its subject, the paths it changed
 }
@@ -101,12 +103,20 @@ func ParseHistory(s string) []Entry {
 	return out
 }
 
-// ErrOffline is a fetch or push that could not reach the remote, for the network or for
-// credentials: the next cycle tries again, nothing is wrong with the repository.
+// ErrOffline is a fetch or push that could not reach the remote: the next cycle tries again,
+// nothing is wrong with the repository.
 var ErrOffline = errors.New("offline")
+
+// ErrAuth is a fetch or push the remote refused for its key, or a host whose own key is not the
+// one known: trying again does not help until the person does something.
+var ErrAuth = errors.New("key refused")
 
 // ErrRejected is a push that lost a race: the remote moved on since the last fetch.
 var ErrRejected = errors.New("push rejected")
+
+// remoteLimit is how long one fetch or push may take. A connection that dies without closing
+// (a laptop asleep in the middle of a fetch) would otherwise hold the sync lock for good.
+var remoteLimit = 5 * time.Minute
 
 // execGit runs git in one repository, never interactively: no terminal prompts, no editor, ssh
 // in batch mode unless the person set their own ssh command, and English messages for parsing.
@@ -123,7 +133,7 @@ func newGit(dir string) execGit {
 	g := execGit{dir: dir, env: env}
 	if os.Getenv("GIT_SSH_COMMAND") == "" && os.Getenv("GIT_SSH") == "" {
 		if _, err := g.run("config", "--get", "core.sshCommand"); err != nil {
-			g.env = append(g.env, "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oConnectTimeout=10")
+			g.env = append(g.env, "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=3")
 		}
 	}
 	return g
@@ -179,24 +189,26 @@ func (g execGit) Staged() ([]string, error) {
 	return splitZ(out), err
 }
 
+// Commit does not sign, whatever commit.gpgsign says: a background sync has nobody to unlock
+// the key, and every commit would fail.
 func (g execGit) Commit(msg string) error {
 	if msg == "" {
-		return g.quiet("commit", "--quiet", "--no-edit")
+		return g.quiet("-c", "commit.gpgsign=false", "commit", "--quiet", "--no-edit")
 	}
-	return g.quiet("commit", "--quiet", "-m", msg)
+	return g.quiet("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", msg)
 }
 
-func (g execGit) Fetch() error { return classify(g.quiet("fetch", "--quiet", "--prune", "origin")) }
+func (g execGit) Fetch() error { return g.remote("fetch", "--quiet", "--prune", "origin") }
 
 func (g execGit) Push(branch string, first bool) error {
 	if first {
-		return classify(g.quiet("push", "--quiet", "-u", "origin", branch))
+		return g.remote("push", "--quiet", "-u", "origin", branch)
 	}
-	return classify(g.quiet("push", "--quiet", "origin", "HEAD:refs/heads/"+branch))
+	return g.remote("push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
 }
 
 func (g execGit) Merge(branch string) error {
-	return g.quiet("merge", "--quiet", "--no-edit", "--ff", "origin/"+branch)
+	return g.quiet("-c", "commit.gpgsign=false", "merge", "--quiet", "--no-edit", "--ff", "origin/"+branch)
 }
 
 func (g execGit) Unmerged() (map[string]map[int]string, error) {
@@ -241,13 +253,12 @@ func (g execGit) Forget(path string) error {
 	return g.quiet("rm", "--quiet", "--cached", "--ignore-unmatch", "--", path)
 }
 
-func (g execGit) Count(rng string) int {
+func (g execGit) Count(rng string) (int, error) {
 	out, err := g.run("rev-list", "--count", rng)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	n, _ := strconv.Atoi(out)
-	return n
+	return strconv.Atoi(out)
 }
 
 func (g execGit) Files() ([]string, error) {
@@ -268,11 +279,26 @@ func (g execGit) History() ([]Entry, error) {
 	return ParseHistory(string(out)), nil
 }
 
-// classify marks a failed fetch or push as offline or rejected, keeping git's message.
+// remote runs a fetch or a push, for no longer than remoteLimit, and says which kind of failure
+// it was.
+func (g execGit) remote(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), remoteLimit)
+	defer cancel()
+	_, err := g.bytesCtx(ctx, args...)
+	if err != nil && ctx.Err() != nil {
+		err = &gitError{args: args, stderr: "no answer from the remote in " + remoteLimit.String(), err: err}
+		return fmt.Errorf("%w: %w", ErrOffline, err)
+	}
+	return classify(err)
+}
+
+// classify marks a failed fetch or push as refused, offline or rejected, keeping git's message.
 func classify(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case refusal(err) != "": // first: git adds "could not read from remote repository" to it
+		return fmt.Errorf("%w: %w", ErrAuth, err)
 	case offline(err):
 		return fmt.Errorf("%w: %w", ErrOffline, err)
 	case rejected(err):
@@ -311,7 +337,13 @@ func (g execGit) quiet(args ...string) error {
 }
 
 func (g execGit) bytes(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...)
+	return g.bytesCtx(context.Background(), args...)
+}
+
+func (g execGit) bytesCtx(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // git removes its lock files
+	cmd.WaitDelay = 5 * time.Second                                          // ssh may keep the pipes open
 	cmd.Dir, cmd.Env = g.dir, g.env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -340,13 +372,29 @@ func stderrOf(err error) string {
 	return strings.ToLower(err.Error())
 }
 
-// offline reports a fetch or push that failed for the network or for credentials.
+// refusal is the line of a failed fetch or push that says the remote refused the key, or that
+// the remote's own key is not the one known; "" for any other failure.
+func refusal(err error) string {
+	for _, line := range strings.Split(stderrOf(err), "\n") {
+		for _, m := range []string{
+			"permission denied (", "host key verification failed", "authentication failed",
+			"could not read username", "repository not found", "marked as read only", "denied to ",
+		} {
+			if strings.Contains(line, m) {
+				return strings.TrimSpace(line)
+			}
+		}
+	}
+	return ""
+}
+
+// offline reports a fetch or push that failed for the network.
 func offline(err error) bool {
 	s := stderrOf(err)
 	for _, m := range []string{
 		"could not resolve host", "connection refused", "connection timed out", "operation timed out",
 		"network is unreachable", "no route to host", "could not read from remote repository",
-		"permission denied", "host key verification failed", "connection closed", "connection reset",
+		"connection closed", "connection reset",
 		"unable to access", "the remote end hung up", "temporary failure in name resolution",
 	} {
 		if strings.Contains(s, m) {

@@ -24,7 +24,8 @@ func (x viaExec) Upstream(branch string) bool { return x.g.Upstream(branch) }
 func (x viaExec) Commit(msg string) error     { return x.g.Commit(msg) }
 func (x viaExec) Merge(branch string) error   { return x.g.Merge(branch) }
 func (x viaExec) Forget(path string) error    { return x.g.Forget(path) }
-func (x viaExec) Count(rng string) int        { return x.g.Count(rng) }
+
+func (x viaExec) Count(rng string) (int, error) { return x.g.Count(rng) }
 
 func (x viaExec) Blob(id string) ([]byte, error)      { return x.g.Blob(id) }
 func (x viaExec) Take(path string, theirs bool) error { return x.g.Take(path, theirs) }
@@ -70,6 +71,8 @@ func prefixed(err error) error {
 	switch {
 	case errors.Is(err, gitsync.ErrOffline):
 		return errors.New("offline: " + err.Error())
+	case errors.Is(err, gitsync.ErrAuth):
+		return errors.New("auth: " + err.Error())
 	case errors.Is(err, gitsync.ErrRejected):
 		return errors.New("rejected: " + err.Error())
 	}
@@ -171,6 +174,9 @@ func TestOfflineAndRejectedAreTyped(t *testing.T) {
 	}
 	if err := typed(errors.New("rejected: the remote moved on")); !errors.Is(err, gitsync.ErrRejected) {
 		t.Errorf("rejected: %v", err)
+	}
+	if err := typed(errors.New("auth: the remote refused this phone's key")); !errors.Is(err, gitsync.ErrAuth) || errors.Is(err, gitsync.ErrOffline) {
+		t.Errorf("auth: %v", err)
 	}
 	if err := typed(errors.New("disk full")); errors.Is(err, gitsync.ErrOffline) || errors.Is(err, gitsync.ErrRejected) {
 		t.Errorf("another error: %v", err)
