@@ -1,7 +1,7 @@
 // Core is nt in this process: NtCore, the mobile package, answering the command lines the Mac
 // app runs nt with (`sync --json`, `a --json -- …`, `_editor index`, …) with the same output, on
-// the clone, with LibGit as its git. One command at a time, off the main thread: a sync can
-// wait on the network.
+// the clone, with LibGit as its git. Off the main thread, one command at a time but for sync,
+// which has a queue of its own: it can wait on the network, and a save must not wait with it.
 import Foundation
 import NtCore
 
@@ -28,8 +28,8 @@ struct Place: Sendable {
     }
 }
 
-/// Core is unchecked Sendable: its MobileCore runs commands on its queue only, and Go keeps the
-/// hold to itself.
+/// Core is unchecked Sendable: Go keeps the hold to itself, and the repository's locks keep a sync
+/// and a command apart, as they do two nt processes on the Mac.
 final class Core: @unchecked Sendable {
     /// Output is what a command printed and how it ended, as NT.Output is on the Mac.
     struct Output: Sendable {
@@ -40,10 +40,12 @@ final class Core: @unchecked Sendable {
 
     private let core: MobileCore
     private let queue = DispatchQueue(label: "nl.w4j.nt.core")
+    private let syncs = DispatchQueue(label: "nl.w4j.nt.sync")
 
-    /// init points nt at place and takes git from LibGit. One Core per process: nt reads its
-    /// paths from the environment.
+    /// init points nt at place and takes git from LibGit, once it has cleared what a sync iOS cut
+    /// off left in the clone. One Core per process: nt reads its paths from the environment.
     init(place: Place, git: LibGit) throws {
+        if place.cloned { try git.recover() }
         guard let core = MobileNewCore(place.config.path, place.state.path, place.notes.path, git) else {
             throw LibGit.failure("nt did not start")
         }
@@ -54,7 +56,7 @@ final class Core: @unchecked Sendable {
     func run(_ args: [String], input: Data? = nil) async -> Output {
         let line = String(decoding: (try? JSONEncoder().encode(args)) ?? Data("[]".utf8), as: UTF8.self)
         return await withCheckedContinuation { cont in
-            queue.async {
+            (args.first == "sync" ? syncs : queue).async {
                 let r = self.core.run(line, input: input ?? Data())
                 cont.resume(returning: Output(status: r?.status ?? 1, stdout: r?.output ?? Data(), stderr: r?.message ?? "nt gave no answer"))
             }

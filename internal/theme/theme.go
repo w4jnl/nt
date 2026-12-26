@@ -115,6 +115,7 @@ const (
 	Unpushed State = "unpushed"
 	Offline  State = "offline"
 	Conflict State = "conflict"
+	Waiting  State = "waiting" // for the editor to close: no token of its own, muted
 
 	InProgress State = "in-progress"
 	Done       State = "done"

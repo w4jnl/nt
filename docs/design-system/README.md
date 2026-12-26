@@ -10,7 +10,7 @@ as a sibling at a glance. The name is short for note: two letters you type many 
   exclamation marks, no emoji.
 - The product name is always lowercase: `nt`, never "NT" or "Nt", even at the start of a
   sentence. Start the sentence another way if it looks wrong.
-- States are lowercase words: synced, syncing, unpushed, offline, conflict; in-progress, done,
+- States are lowercase words: synced, syncing, unpushed, waiting, offline, key refused, conflict; in-progress, done,
   blocked, failed, abandoned. Say "offline since 10:42", not "Error".
 - Name things by what people recognise: *note*, *today*, *folder*, *link*, *report*, *digest*.
   Not "entity", "vault", "document object" or "workspace".
@@ -84,6 +84,8 @@ a report reads the same in flok's sidebar, in nt and in the digest.
 | sync | unpushed | `↑N` | `unpushed` → `ink-muted` | grey; waiting for the next push is normal, never a warning |
 | sync | offline | `◌` (dashed ring) | `offline` → `warn` | orange; nothing is lost, the next cycle retries |
 | sync | conflict | `◆` | `conflict` → `alert` | red; a conflict copy was made, or sync stopped with an error |
+| sync | waiting | `·` | `ink-muted` | grey; a merge waits for the editor to close |
+| sync | key refused | `◆` | `conflict` → `alert` | red; the remote refused the key, so waiting does not help |
 | report | in-progress | `◐◓◑◒` (flok's working spinner; `◐` in static output such as the digest) | `in-progress` → `accent` | cyan |
 | report | done | `✓` | `done` → `ok` | green |
 | report | blocked | `●` | `blocked` → `warn` | orange |

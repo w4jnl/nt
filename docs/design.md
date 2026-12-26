@@ -55,7 +55,9 @@ Decisions taken with the user (2026-10-26):
 1. Recover first. If `MERGE_HEAD` exists or there are unmerged files, resolve them before anything else. If a rebase is in progress, HEAD is detached, or the branch is wrong, stop and record the error in `status.json`.
 2. Put the `## Log` of the week's past journals back in time order where merges left them out of it (docs/format.md §5); today's is left alone. Then `git add -A`.
    - Files over 20 MB are skipped, with a warning.
-   - Commit message: `nt: <host> · 3 files (daily, agents)`.
+   - Commit message: `nt: <host> · 3 files (daily, agents)`. Commits are never signed: a background sync has nobody to unlock the key.
+   - When over 20 files and a third of the notes are gone from the folder, sync stops with an error and pushes nothing: a clone cut off halfway or a half-restored backup looks like that. Moved files don't count. Someone who meant it commits the deletion with git, and the next sync pushes it.
+   - A digest, a weekly digest or a past journal that can't be written doesn't stop the sync; the message says so.
 3. `git fetch`, then `git merge --no-edit origin/main`. This is explicit, so the global `pull.rebase` doesn't apply, and it fast-forwards when possible.
    - If `origin/main` doesn't exist yet, push with `-u`.
 4. Resolve conflicts per file from the index stages:
@@ -68,11 +70,11 @@ Decisions taken with the user (2026-10-26):
    | Journals | Merged with union, so they don't conflict. |
 
    There are never conflict markers in the tree.
-5. Push. A non-fast-forward rejection is retried up to 5 times with jitter. A network or auth failure sets `offline` and waits for the next cycle.
+5. Push. A non-fast-forward rejection is retried up to 5 times with jitter. A network failure sets `offline` and waits for the next cycle. A refused key, or a host key that is not the known one, sets `auth`: waiting does not help. A fetch or push ends after 5 minutes, as `offline`, so a dead connection does not hold the sync lock.
 
-**Environment.** The launchd/systemd unit sets `GIT_SSH_COMMAND="ssh -oBatchMode=yes -oConnectTimeout=10"`, `GIT_TERMINAL_PROMPT=0`, and an explicit PATH.
+**Environment.** The launchd/systemd unit sets `GIT_SSH_COMMAND="ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=3"`, `GIT_TERMINAL_PROMPT=0`, and an explicit PATH.
 
-**Status** is written to `$XDG_STATE_HOME/nt/status.json`: synced, ↑N ahead, conflicts, offline, error. The TUI and flok read it. A new conflict also sends an OS notification (`osascript`, or `notify-send` on Linux).
+**Status** is written to `$XDG_STATE_HOME/nt/status.json`: synced, ↑N ahead, waiting (for the editor to close before merging), conflicts, offline, auth, error. `last_synced` is when the notes last matched the remote; once that is over a day ago, every client says so. The TUI and flok read it. A new conflict also sends an OS notification (`osascript`, or `notify-send` on Linux).
 
 **Editing safety.** While `nt` has nvim open, it holds `.git/nt-edit`. Sync still commits but skips the merge until nvim exits. This avoids nvim's W12 prompt silently reverting the incoming change. In an nvim started any other way, the nvim plugin holds it only while a note has unsaved changes, the one time a merge underneath can conflict; a long-lived nvim does not block merges for days, and the notes a merge changed reload.
 
@@ -870,8 +872,12 @@ git over ssh to the person's remote. The design: https://claude.ai/artifact/SWFx
   - The key reaches libssh2 in OpenSSH's own format: its mbedTLS reader of PEM cannot take a
     key from memory.
   - GitHub's host keys are pinned; another host is trusted the first time and refused if its key
-    changes. A refused key is tried once, and like an unreachable remote it is offline, as for
-    the command line.
+    changes. A refused key is tried once and is `auth`, as for the command line. libgit2 waits
+    10 s to connect and 30 s for an answer.
+  - iOS can end the app at any moment. A clone is made in `notes.partial` and renamed when it is
+    whole. Before nt starts, `LibGit.recover` removes the lock files a killed call left, and puts
+    a merge cut off while it was checked out back to HEAD, for the next sync to merge again.
+  - Sync has a queue of its own, so a save does not wait for the network.
   - `make ios-ssh-test` checks it in the simulator against a throwaway sshd.
 - **The reader (step 2).** `app/shared` holds Brand, the model, the editor's web view and the
   Todos, Calendar and Agents views; `NT` is a process on the Mac and the core on iOS.

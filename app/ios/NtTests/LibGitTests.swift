@@ -61,7 +61,7 @@ struct LibGitTests {
 
     @Test func syncKeepsTheRemoteNoteAndMergesTheJournals() async throws {
         let mac = try seed()
-        #expect(mac.upstream("main") && mac.count("HEAD") == 1)
+        #expect(try mac.upstream("main") && mac.count("HEAD") == 1)
         let place = Place(base: base.appending(path: "phone"))
         try place.configure(host: "iphone")
         let phone = try clone(place.notes, author: "iphone")
@@ -97,7 +97,7 @@ struct LibGitTests {
         try mac.merge("main")
         #expect(read(mac.root, "daily/2026/2026-10-28.md") == journal)
         #expect(read(mac.root, copy) == "# NAS\n\nfrom the phone\n")
-        #expect(mac.count("HEAD..origin/main") == 0 && mac.count("origin/main..HEAD") == 0)
+        #expect(try mac.count("HEAD..origin/main") == 0 && mac.count("origin/main..HEAD") == 0)
         #expect(LibGit.split(mac.status(nil)).isEmpty)
     }
 
@@ -109,9 +109,9 @@ struct LibGitTests {
         try mac.push("main", first: false)
 
         try phone.fetch()
-        #expect(phone.count("HEAD..origin/main") == 1)
+        #expect(try phone.count("HEAD..origin/main") == 1)
         try phone.merge("main")
-        #expect(phone.count("HEAD..origin/main") == 0 && phone.count("HEAD") == 2, "no merge commit")
+        #expect(try phone.count("HEAD..origin/main") == 0 && phone.count("HEAD") == 2, "no merge commit")
         #expect(read(phone.root, "tech/nas.md") == "# NAS\n\nnew fan\n")
         #expect(LibGit.split(phone.status(nil)).isEmpty)
 
@@ -137,7 +137,7 @@ struct LibGitTests {
         try commit(phone, "nt: iphone · 1 file (work)")
         try phone.fetch()
         try phone.merge("main") // a merge commit, which is no change of its own
-        #expect(phone.count("HEAD") == 4)
+        #expect(try phone.count("HEAD") == 4)
 
         var err: NSError?
         let entries = phone.history(&err).split(separator: "\0").map { $0.split(separator: "\n").map(String.init) }
@@ -174,6 +174,135 @@ struct LibGitTests {
         #expect(err?.localizedDescription.hasPrefix("offline: ") == true, "\(err?.localizedDescription ?? "")")
     }
 
+    // MARK: Cut off by iOS
+
+    struct Synced: Decodable {
+        let state: String
+        let merged: Bool
+        let conflicts: [String]?
+        let message: String?
+    }
+
+    func sync(_ core: Core) async throws -> Synced {
+        let out = await core.run(["sync", "--json"])
+        return try JSONDecoder().decode(Synced.self, from: out.stdout)
+    }
+
+    @Test func aCloneIsWholeOrNotThere() throws {
+        _ = try seed()
+        let place = Place(base: base.appending(path: "phone"))
+        try place.configure(host: "iphone")
+        // cut off: libgit2 has written .git and HEAD, and none of the notes
+        let partial = LibGit.partial(place.notes)
+        try LibGit.create(at: partial, bare: false)
+        #expect(!place.cloned, "half a clone is none")
+        let phone = try clone(place.notes, author: "iphone")
+        #expect(place.cloned && !FileManager.default.fileExists(atPath: partial.path))
+        #expect(LibGit.split(phone.status(nil)).isEmpty && read(place.notes, "tech/nas.md") == "# NAS\n\nbase\n")
+
+        let nowhere = base.appending(path: "nowhere")
+        #expect(throws: (any Error).self) { try LibGit.clone(base.appending(path: "no.git").path, to: nowhere, remote: plain) }
+        #expect(!FileManager.default.fileExists(atPath: nowhere.path) && !FileManager.default.fileExists(atPath: LibGit.partial(nowhere).path))
+    }
+
+    /// A merge killed while it checks out: index.lock and MERGE_HEAD are there, one of the Mac's
+    /// files is written, one is cut short, one is new and cut short, the rest are still old.
+    @Test func aMergeCutOffIsMergedAgain() async throws {
+        let mac = try seed()
+        for n in 1...3 { try write(mac.root, "work/n\(n).md", "old \(n)\n") }
+        try commit(mac, "more")
+        try mac.push("main", first: false)
+        let place = Place(base: base.appending(path: "phone"))
+        try place.configure(host: "iphone")
+        let phone = try clone(place.notes, author: "iphone")
+
+        for n in 1...3 { try write(mac.root, "work/n\(n).md", "from the mac \(n)\n") }
+        try write(mac.root, "work/new.md", "new from the mac\n")
+        try commit(mac, "mac")
+        try mac.push("main", first: false)
+        try write(place.notes, "tech/phone.md", "from the phone\n")
+        try commit(phone, "phone")
+        try phone.fetch()
+
+        let git = place.notes.appending(path: ".git")
+        let theirs = try String(contentsOf: git.appending(path: "refs/remotes/origin/main"), encoding: .utf8)
+        try write(git, "MERGE_HEAD", theirs)
+        for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] { try write(git, lock, "") }
+        try write(place.notes, "work/n1.md", "from the mac 1\n")
+        try write(place.notes, "work/n2.md", "from")
+        try write(place.notes, "work/new.md", "new fr")
+
+        let st = try await sync(Core(place: place, git: phone))
+        #expect(st.state == "synced" && st.merged && (st.conflicts ?? []).isEmpty, "\(st)")
+        for n in 1...3 { #expect(read(place.notes, "work/n\(n).md") == "from the mac \(n)\n") }
+        #expect(read(place.notes, "work/new.md") == "new from the mac\n" && read(place.notes, "tech/phone.md") == "from the phone\n")
+        try mac.fetch()
+        try mac.merge("main")
+        for n in 1...3 { #expect(read(mac.root, "work/n\(n).md") == "from the mac \(n)\n", "the Mac's edits stay on the remote") }
+        #expect(read(mac.root, "tech/phone.md") == "from the phone\n")
+    }
+
+    /// Without MERGE_HEAD a lock is only in the way: what was written since the last commit stays.
+    @Test func aStaleLockGoesAndTheNotesStay() async throws {
+        _ = try seed()
+        let place = Place(base: base.appending(path: "phone"))
+        try place.configure(host: "iphone")
+        let phone = try clone(place.notes, author: "iphone")
+        try write(place.notes, "tech/nas.md", "# NAS\n\nnot committed yet\n")
+        try write(place.notes.appending(path: ".git"), "index.lock", "")
+        let st = try await sync(Core(place: place, git: phone))
+        #expect(st.state == "synced", "\(st)")
+        #expect(read(place.notes, "tech/nas.md") == "# NAS\n\nnot committed yet\n")
+    }
+
+    /// silent is a server that takes connections and never says a word.
+    func silent() throws -> (fd: Int32, port: UInt16) {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) == 0 && listen(fd, 8) == 0 && getsockname(fd, $0, &len) == 0 }
+        }
+        try #require(fd >= 0 && ok)
+        return (fd, UInt16(bigEndian: addr.sin_port))
+    }
+
+    @Test func aSilentRemoteTimesOutAndNoCommandWaitsForIt() async throws {
+        _ = try seed()
+        let place = Place(base: base.appending(path: "phone"))
+        try place.configure(host: "iphone")
+        let phone = try clone(place.notes, author: "iphone")
+        let server = try silent()
+        defer { close(server.fd) }
+        try phone.setOrigin("ssh://git@127.0.0.1:\(server.port)/notes.git")
+        let core = try Core(place: place, git: phone)
+        LibGit.wait(connect: 3, answer: 3)
+        defer { LibGit.wait(connect: 10, answer: 30) }
+
+        let start = ContinuousClock.now
+        async let slow = sync(core)
+        try await Task.sleep(for: .milliseconds(500)) // it is waiting for the server by now
+        let added = await core.run(["todo", "add", "--json", "--", "Call the ISP"])
+        let wrote = ContinuousClock.now - start
+        #expect(added.status == 0 && wrote < .seconds(2), "\(wrote) \(added.stderr)")
+        let st = try await slow
+        let took = ContinuousClock.now - start
+        #expect(st.state == "offline", "\(st)")
+        #expect(took > .seconds(2) && took < .seconds(20), "\(took)")
+    }
+
+    @Test func aCountThatFailsSaysSoAndTheHistoryFollowsHEAD() throws {
+        let mac = try seed()
+        #expect(throws: (any Error).self) { try mac.count("HEAD..origin/nowhere") }
+        let one = mac.history(nil)
+        #expect(mac.history(nil) == one)
+        try write(mac.root, "work/q4.md", "# Q4\n")
+        try commit(mac, "nt: mac · 1 file (work)")
+        #expect(mac.history(nil).contains("work/q4.md") && mac.history(nil).hasSuffix(one))
+    }
+
     @Test func theAppWritesThroughTheCore() async throws {
         let place = Place(base: base.appending(path: "phone"))
         try place.configure(host: "iphone")
@@ -205,7 +334,7 @@ struct LibGitTests {
     /// Over ssh with a key the phone made, when a test sshd is up (scripts/ios-ssh-test.sh):
     /// NT_SSH_URL is a bare repository behind it, and the key goes in NT_SSH_KEYS, its
     /// authorized_keys. The host is trusted the first time and refused when its key changes; a
-    /// key the server does not know is refused once, as offline.
+    /// key the server does not know is refused once.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["NT_SSH_URL"] != nil))
     func overSSHWithThePhonesKey() throws {
         let env = ProcessInfo.processInfo.environment
@@ -222,17 +351,17 @@ struct LibGitTests {
         try commit(phone, "phone")
         try phone.push("main", first: false)
         try phone.fetch()
-        #expect(phone.count("origin/main..HEAD") == 0, "pushed")
+        #expect(try phone.count("origin/main..HEAD") == 0, "pushed")
         let known = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: r.knownHosts))
         #expect(known.count == 1, "the host, trusted on first use")
 
         let stranger = LibGit(root: dir, author: "iphone", remote: Remote(key: .make(), comment: "nt@test", knownHosts: r.knownHosts))
         let refused = #expect(throws: (any Error).self) { try stranger.fetch() }
-        #expect(refused?.localizedDescription.hasPrefix("offline: the remote refused this phone's key") == true, "\(refused?.localizedDescription ?? "")")
+        #expect(refused?.localizedDescription.hasPrefix("auth: the remote refused this phone's key") == true, "\(refused?.localizedDescription ?? "")")
 
         let host = try #require(known.keys.first)
         try JSONEncoder().encode([host: "AAAAnotTheKeyAAAA"]).write(to: r.knownHosts)
         let changed = #expect(throws: (any Error).self) { try phone.fetch() }
-        #expect(changed?.localizedDescription.hasPrefix("offline: host key verification failed: the host key of \(host) changed") == true, "\(changed?.localizedDescription ?? "")")
+        #expect(changed?.localizedDescription.hasPrefix("auth: host key verification failed: the host key of \(host) changed") == true, "\(changed?.localizedDescription ?? "")")
     }
 }

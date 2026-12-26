@@ -18,7 +18,8 @@ import (
 
 // Git is the repository's plumbing as the app implements it on libgit2: gitsync.Git with lists
 // as NUL-separated strings. A fetch or push that cannot reach the remote fails with an error
-// whose message starts "offline: "; a push the remote refuses as behind it, "rejected: ".
+// whose message starts "offline: ", one whose key is refused "auth: "; a push the remote refuses
+// as behind it, "rejected: ".
 type Git interface {
 	Branch() (string, error)
 	RemoteBranch() string
@@ -37,7 +38,7 @@ type Git interface {
 	Take(path string, theirs bool) error
 	Add(paths string) error
 	Forget(path string) error
-	Count(rng string) int
+	Count(rng string) (int, error)
 	Files() (string, error)
 	// History is every commit but the merges, newest first: "<unix seconds>\t<subject>" and then
 	// one changed path per line, entries separated by NUL.
@@ -128,7 +129,8 @@ func (a adapter) Upstream(branch string) bool { return a.g.Upstream(branch) }
 func (a adapter) Commit(msg string) error     { return a.g.Commit(msg) }
 func (a adapter) Merge(branch string) error   { return a.g.Merge(branch) }
 func (a adapter) Forget(path string) error    { return a.g.Forget(path) }
-func (a adapter) Count(rng string) int        { return a.g.Count(rng) }
+
+func (a adapter) Count(rng string) (int, error) { return a.g.Count(rng) }
 
 func (a adapter) Blob(id string) ([]byte, error) { return a.g.Blob(id) }
 
@@ -185,12 +187,12 @@ func list(s string, err error) ([]string, error) {
 	return items, nil
 }
 
-// typed makes the app's "offline: " and "rejected: " errors the ones sync acts on.
+// typed makes the app's "offline: ", "auth: " and "rejected: " errors the ones sync acts on.
 func typed(err error) error {
 	if err == nil {
 		return nil
 	}
-	for prefix, kind := range map[string]error{"offline: ": gitsync.ErrOffline, "rejected: ": gitsync.ErrRejected} {
+	for prefix, kind := range map[string]error{"offline: ": gitsync.ErrOffline, "auth: ": gitsync.ErrAuth, "rejected: ": gitsync.ErrRejected} {
 		if msg, ok := strings.CutPrefix(err.Error(), prefix); ok {
 			return kindError{kind, msg}
 		}
@@ -198,7 +200,7 @@ func typed(err error) error {
 	return err
 }
 
-// kindError is an error of kind (offline, rejected) that says only msg: sync's status line
+// kindError is an error of kind (offline, auth, rejected) that says only msg: sync's status line
 // names the kind itself.
 type kindError struct {
 	kind error
