@@ -497,12 +497,18 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
     writes nothing and hands the file back. The page lays that version under the person's
     changes, line by line, and saves the result. When both changed the same line, the person's
     text is saved with `--keep` and the other version kept beside it as a conflict copy (§3,
-    format), and the bottom line says so.
+    format), and a message says so.
+  - When the file is not there any more, renamed or deleted by another writer, `_editor save` with
+    a base and without `--keep` writes nothing and answers `gone`. The note then takes no writing,
+    and a bar above it keeps it as a new note, under the name it had, or closes it. While the app
+    itself renames, moves or deletes, the note is held as it is.
+  - A note keeps the line breaks it came with (`\r\n`).
   - Once everything is saved the hold goes; 30 s later, or when the person leaves the app,
     `nt _editor kick` starts a sync. A note that changed on disk while unchanged in the app is laid
     in place the same way, keeping the cursor.
   - The editor's page lives as long as the app, so closing the window loses nothing. A save that
-    fails is retried; Quit waits for it and, when nt cannot save, stays open once.
+    fails is retried, and says so until it works; Quit waits for it, at most 10 s, and when the
+    note is not saved asks each time: Cancel, or Quit Anyway.
   - Digests, the day's (`type: digest`) and the week's (`type: weekly`), are read-only: nt writes
     them again whenever their notes change. The bottom line says so.
 - Not sandboxed and not on the Mac App Store: it reaches the repository where it is, runs nt and
@@ -537,20 +543,28 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
   day in mono; an agents day's digest first, then its sessions by when they began (`created`, in
   `nt _editor index`), the latest first; journals by year; `assets/` hidden. Folders start
   closed, and only the ones the person opened stay open, kept on the Mac (UserDefaults), never
-  in the repository; opening a note does not open its folders. The sync state is at its foot as glyph and word, and a click syncs now; it stays
+  in the repository; opening a note does not open its folders. The sync state is at its foot as glyph and word, both in the
+  state's colour when it needs looking at (offline, a conflict, a refused key, an error), with one
+  line under it saying why, and "last synced 3d ago" once that is more than a day; a click syncs
+  now; it stays
   out of the toolbar, which would draw it as a glass button. View › Hide Sidebar (⌃⌘S) or the
   toolbar's button hides the sidebar.
 - The note: the view's whole width, 40 px inside its edges, as the terminal and vim give it.
   The toolbar says where the note is (folders › title) and
   searches. At the bottom right, when the note last changed and from which machine, as the
   terminal says it under the note (§4), then the word count, on the ground so the note's last
-  lines pass under it, not through it; a message at the bottom left when something did not work.
+  lines pass under it, not through it. Above it, over the note and over the views in its place, are the messages: what was
+  done shows for four seconds; what went wrong (`◆`) stays until it is dismissed or works again.
+  VoiceOver reads both.
 - Open (⌘P) is one field: fuzzy titles first, scored as the terminal picker scores them, then the
   lines that match (`nt s`), then "New note" with what was typed as its title, when no title is
   exactly that. Return opens the note, the cursor at the line for a text match, and the words
   searched for marked in `on-accent` on `accent`, as the terminal marks them; typing or Escape
-  takes the marks off. Search (⇧⌘F) is the same field for text only. Both leave task lines out: Todos finds those, and while Todos is
-  shown ⇧⌘F and the toolbar's glass go to its own field. Today is ⌘T, Sync now ⌥⌘S.
+  takes the marks off. Return pressed while the lines are still searched for waits for them, unless
+  a title matches or the arrows chose a row. Search (⇧⌘F) is the same field for text only. Both leave task lines out: Todos finds those, and while Todos is
+  shown ⇧⌘F and the toolbar's glass go to its own field. Today is ⌘T, Sync Now ⌥⌘S. Today
+  is the new day's journal at midnight, or, when nt's day begins later (`day_starts`), when the app
+  next comes to the front; yesterday's on screen is then a note as any other.
 - A markdown file opened from Finder, the Dock or `open -a nt` opens as its note when it is in
   the repository, and the window comes forward. One from elsewhere opens alone, the sidebar
   hidden until a note from the repository opens again: the toolbar says its folder by its full
@@ -562,8 +576,9 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
   lists itself for markdown (`net.daringfireball.markdown`, Editor, rank Alternate), so Finder's
   Open With offers it and Get Info › Open with › Change All makes it the default; it does not
   claim every `.md` on the Mac by itself (added 2026-11-06).
-- The File menu: New Note… (⌘N), New Todo… (⇧⌘N), Add to Today…, then Today, Open…, Search…
-  and Sync now. New Todo… asks for the text and adds it under Inbox in the `todo.md` of
+- The File menu: New Note… (⌘N), New Todo… (⇧⌘N), Add to Today…, then Today, Open…, Search…,
+  Rename…, Move…, Delete… (the folder selected, else the note on screen) and Sync Now. View has
+  Text Size. One that shows something in the window opens the window first. New Todo… asks for the text and adds it under Inbox in the `todo.md` of
   the folder ⌘N would use, or the root's when that is the journals', the agents' or the weekly
   folder (added 2026-10-30).
 - New note (⌘N) is the same field for a title: `nt n` makes the note in the folder selected in
@@ -602,6 +617,11 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
   note from the sidebar, Todos, the calendar or Open is a choice from a list, not a jump, so it
   is not remembered.
 
+- A link to a file that is no note opens it in its app when it is a picture, a PDF, sound, film or
+  plain text; anything else can be a program, and is shown in Finder.
+- With Reduce Motion the sync spinner, the menu bar's alert mark, the list's scrolling and the
+  fades in the note stand still.
+
 **The views**, in the note's place; the note on screen is saved first.
 - **Todos** is the terminal browser's todo list: every open todo, the ones in progress first
   (`◐` in `accent`, counted in the summary), then overdue first, with its date in words (`3d
@@ -635,12 +655,12 @@ the sync, and `nt sync` stays the one git writer on the Mac. The app never runs 
   a day's `digest` opens its digest. Reports are read from their frontmatter, never written.
 
 **The menu bar and capture.** The window can close; nt stays in the menu bar.
-- The item is nt's mark as a template image. While sync needs you (a conflict, an error;
-  offline is not one) it is the solid alert mark, alternating with the plain one every 1150 ms
+- The item is nt's mark as a template image. While sync needs you (a conflict, a refused key,
+  an error; offline is not one) it is the solid alert mark, alternating with the plain one every 1150 ms
   until the app comes to the front.
-- Its menu: the sync state as glyph and word; Add to today… with the capture shortcut beside it;
-  New todo…; the three notes opened last (kept on the Mac, UserDefaults), each with its folder;
-  Sync now; Open nt; Settings… (⌘,); Quit nt.
+- Its menu: the sync state as glyph and word; Add to Today… with the capture shortcut beside it;
+  New Todo…; the three notes opened last (kept on the Mac, UserDefaults), each with its folder;
+  Sync Now; Open nt; Settings… (⌘,); Quit nt.
 - The capture shortcut, ⌥⌘Space unless changed, opens a field over whatever is in front, from a
   global hot key (Carbon's `RegisterEventHotKey`, no accessibility permission). Return adds the
   line to today's journal (`nt a`), Shift-Return makes it a todo (`nt todo add`; `due:fri` in the
@@ -690,7 +710,12 @@ rendered text.
   `2 of 7` or `no match` in mono beside it, `‹` `›` and `×`. The words typed are marked in the
   note as a search's are and the cursor goes to the first hit from where it was; Return the next,
   ⇧Return the one before, round the ends; Escape or `×` closes the bar and takes the marks off.
-  Another note closes it.
+  Find Next (⌘G) and Find Previous (⇧⌘G) do the same from the note. The words are taken as
+  written, not as a pattern, in tables too; the hit the find is on has a ring in `ink`. A change
+  to the note keeps them and counts again. Another note closes it. In Todos ⌘F goes to Search
+  todos; in Calendar and Agents it is dimmed.
+- A task's box is named after its text for VoiceOver; while reading, Tab goes from box to box and
+  Space ticks one.
 - An image pasted or dropped on the note goes to `nt paste <note> --from <file>`: it is saved as
   `assets/YYYY-MM-DD-<name>.<ext>` beside the note, named after its file, and its line goes on a
   line of its own at the cursor or where it was dropped.
@@ -814,7 +839,10 @@ git over ssh to the person's remote. The design: https://claude.ai/artifact/SWFx
   - **The capture sheet's mic** talks a note instead of typing ("Talk a note"), after adding
     what was typed. It listens until stopped, and each pause (1.5 s with every word settled)
     adds what was said as a line to today's Log, through `nt a`. Done adds the last words,
-    Cancel drops them; the lines added stay.
+    Cancel drops them; the lines added stay. A line that could not be added stays on the sheet;
+    Done tries it again, and the sheet stays open until every line is in.
+  - A call, another app or a lost microphone ends the listening: the words heard are kept, and nt
+    says why it stopped. The phone does not lock itself while it listens.
   - **Language:** English, Nederlands and Slovenčina, chosen beside the capture sheet's mic, on
     Talk a note, or in the bar mic's menu, since speech is not told its language by itself. The
     last one is remembered on the device.
@@ -870,14 +898,19 @@ git over ssh to the person's remote. The design: https://claude.ai/artifact/SWFx
   - The key reaches libssh2 in OpenSSH's own format: its mbedTLS reader of PEM cannot take a
     key from memory.
   - GitHub's host keys are pinned; another host is trusted the first time and refused if its key
-    changes. A refused key is tried once, and like an unreachable remote it is offline, as for
+    changes: the key sheet in Settings then shows both fingerprints and, asked again, trusts the
+    new one. A refused key is tried once, and like an unreachable remote it is offline, as for
     the command line.
   - `make ios-ssh-test` checks it in the simulator against a throwaway sshd.
 - **The reader (step 2).** `app/shared` holds Brand, the model, the editor's web view and the
   Todos, Calendar and Agents views; `NT` is a process on the Mac and the core on iOS.
   - On the iPhone a note the person asks for (a link, a todo's note, a day's journal) is a new
     screen on the stack (`Workspace.go`), so Back returns; the one web view moves to the screen on
-    top. On the Mac and the iPad it opens in place.
+    top, and each screen is scrolled as it was when Back returns to it. On the Mac and the iPad it
+    opens in place.
+  - Text follows the system's text size, the note through its viewport's scale (at most twice, times
+    the size chosen in Settings); at the accessibility sizes what is side by side goes under each
+    other. What a finger presses is 44 points or more. Brand.text and Brand.mono give the sizes.
   - The page has a viewport and, under 600 px, a phone's margins and 17 px text.
   - Notes are read-only until writing (step 3); todos tick and add already, through nt.
 - **Writing (step 3).**
