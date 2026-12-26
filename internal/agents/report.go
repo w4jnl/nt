@@ -6,9 +6,12 @@ package agents
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/w4jnl/nt/internal/mdparse"
 	"github.com/w4jnl/nt/internal/vault"
 )
 
@@ -25,7 +28,10 @@ var raw = map[string]bool{"schema": true, "date": true, "created": true, "update
 // sections are the body's sections in order; Done, Decisions and Open are the agent's.
 var sections = []string{"Done", "Decisions", "Open", "Log"}
 
-type field struct{ key, value string }
+type field struct {
+	key, value string
+	orig       []string // its lines in the file, written back as they are until Set changes the value
+}
 
 // Report is one session's report: flat frontmatter and the sections under its title.
 type Report struct {
@@ -46,21 +52,33 @@ func (r *Report) Get(key string) string {
 	return ""
 }
 
-// Set sets key; an empty value removes it.
+// Set sets key, on one line; an empty value removes it.
 func (r *Report) Set(key, value string) {
+	value = oneLine(value)
 	for i, f := range r.front {
 		if f.key == key {
 			if value == "" {
 				r.front = append(r.front[:i], r.front[i+1:]...)
-			} else {
-				r.front[i].value = value
+			} else if value != f.value {
+				r.front[i] = field{key: key, value: value}
 			}
 			return
 		}
 	}
 	if value != "" {
-		r.front = append(r.front, field{key, value})
+		r.front = append(r.front, field{key: key, value: value})
 	}
+}
+
+// oneLine is s with a space for every line break and other control character: a folder or a
+// branch can have one in its name, and in a report it would start a heading or a task.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // Section is the text of a section, "" when empty.
@@ -86,10 +104,15 @@ func ParseReport(b []byte) *Report {
 		if fm, body, ok := strings.Cut(rest, "\n---\n"); ok {
 			for _, l := range strings.Split(fm, "\n") {
 				k, v, ok := strings.Cut(l, ":")
-				if !ok || strings.HasPrefix(l, " ") || strings.HasPrefix(l, "#") {
+				if !ok || strings.TrimLeft(l, " \t#-") != l { // the lines of a list or a text, a comment: the key's above
+					if len(r.front) == 0 {
+						r.front = append(r.front, field{})
+					}
+					at := &r.front[len(r.front)-1]
+					at.orig = append(at.orig, l)
 					continue
 				}
-				r.front = append(r.front, field{strings.TrimSpace(k), decode(strings.TrimSpace(v))})
+				r.front = append(r.front, field{strings.TrimSpace(k), oneLine(decode(strings.TrimSpace(v))), []string{l}})
 			}
 			s = body
 		}
@@ -100,17 +123,15 @@ func ParseReport(b []byte) *Report {
 		if name == "" {
 			return
 		}
-		r.text[name] = strings.Trim(strings.Join(cur, "\n"), "\n")
-		known := false
-		for _, k := range sections {
-			known = known || k == name
-		}
-		if !known {
+		if !slices.Contains(sections, name) && !slices.Contains(r.extra, name) {
 			r.extra = append(r.extra, name)
 		}
+		r.text[name] = joinText(r.text[name], strings.Join(cur, "\n"))
 	}
-	for _, l := range strings.Split(s, "\n") {
-		if h, ok := strings.CutPrefix(l, "## "); ok {
+	lines := strings.Split(s, "\n")
+	code := mdparse.Code(lines)
+	for i, l := range lines {
+		if h, ok := strings.CutPrefix(l, "## "); ok && !code[i] {
 			flush()
 			name, cur = strings.TrimSpace(h), nil
 			continue
@@ -123,27 +144,41 @@ func ParseReport(b []byte) *Report {
 	return r
 }
 
+// joinText is a section's text with more after it: a heading that is there twice is one section.
+func joinText(text, more string) string {
+	text, more = strings.Trim(text, "\n"), strings.Trim(more, "\n")
+	if text == "" || more == "" {
+		return text + more
+	}
+	return text + "\n\n" + more
+}
+
 // Bytes is the report as written: frontmatter in nt's key order, the title, then every section
 // with a blank line after its heading.
 func (r *Report) Bytes() []byte {
 	var b strings.Builder
 	b.WriteString("---\n")
-	done := map[string]bool{}
 	write := func(f field) {
+		if f.orig != nil {
+			b.WriteString(strings.Join(f.orig, "\n") + "\n")
+			return
+		}
 		v := f.value
 		if !raw[f.key] {
 			v = vault.YAMLString(v)
 		}
 		b.WriteString(f.key + ": " + v + "\n")
-		done[f.key] = true
 	}
-	for _, k := range keys {
-		if v := r.Get(k); v != "" {
-			write(field{k, v})
+	for _, k := range append([]string{""}, keys...) { // "": comments above the first key
+		for _, f := range r.front {
+			if f.key == k {
+				write(f)
+				break
+			}
 		}
 	}
 	for _, f := range r.front {
-		if !done[f.key] {
+		if f.key != "" && !slices.Contains(keys, f.key) {
 			write(f)
 		}
 	}

@@ -48,6 +48,74 @@ func TestMatchTodo(t *testing.T) {
 	}
 }
 
+// TestChangeTodoByNameAndHash: a todo named as a list gave it is that todo or none, whatever
+// happened to the lines above it since (docs/format.md §12).
+func TestChangeTodoByNameAndHash(t *testing.T) {
+	const list = "- [ ] old A\n- [ ] old B\n- [ ] KEEP rent\n- [ ] KEEP passport\n"
+	for _, tc := range []struct {
+		name    string
+		now     string // the file when the changes come
+		kind    string
+		lines   []int // the todos, by their line in list
+		bare    bool  // named as a person types them, without the hash
+		want    string
+		refused bool
+	}{
+		{"two removed from one list", list, "rm", []int{1, 2}, false, "- [ ] KEEP rent\n- [ ] KEEP passport\n", false},
+		{"a line came in above", "- [ ] new\n" + list, "done", []int{1}, false, "- [ ] new\n- [x] old A done:2026-10-28\n", false},
+		{"it changed", strings.Replace(list, "old A", "old A due:2026-11-01", 1), "rm", []int{1}, false, "old A due:2026-11-01\n- [ ] old B", true},
+		{"it is there twice elsewhere", "- [ ] x\n- [ ] y\n- [ ] old A\n- [ ] old A\n", "rm", []int{1}, false, "- [ ] x\n- [ ] y\n- [ ] old A\n- [ ] old A\n", true},
+		{"typed", list, "rm", []int{2}, true, "- [ ] old A\n- [ ] KEEP rent\n", false},
+	} {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v, err := vault.Open(root, "mbp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.Now = func() time.Time { return time.Date(2026, 10, 28, 12, 0, 0, 0, time.Local) }
+		read := todo.Parse(todo.File, []byte(list))
+		if err := os.WriteFile(v.Abs(todo.File), []byte(tc.now), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range tc.lines {
+			got := TodoOf(v, read[n-1])
+			name := got.Rel + ":" + strconv.Itoa(got.Line)
+			if !tc.bare {
+				name += "@" + got.Hash
+			}
+			if _, err := ChangeTodo(v, tc.kind, name, ""); (err != nil) != tc.refused {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		}
+		if b, _ := os.ReadFile(v.Abs(todo.File)); !strings.Contains(string(b), tc.want) {
+			t.Errorf("%s:\n%s\nwant\n%s", tc.name, b, tc.want)
+		}
+	}
+}
+
+func TestAddTodoTakesOnlyFoldersNtMakes(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{".git", "Old Name", "daily"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := vault.Open(root, "mbp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for folder, want := range map[string]string{"": "todo.md", "My New Folder": "my-new-folder/todo.md", "Old Name": "Old Name/todo.md",
+		"daily": "", "weekly/2026": "", "agents": "", "../x": ""} {
+		it, err := AddTodo(v, folder, "", "", "x", "")
+		if it.Path != want || (err != nil) != (want == "") {
+			t.Errorf("in %q: %q, %v; want %q", folder, it.Path, err, want)
+		}
+	}
+}
+
 func TestTodoJSONSaysWhen(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/w4jnl/nt/internal/mdparse"
 	"github.com/w4jnl/nt/internal/move"
 	"github.com/w4jnl/nt/internal/ops"
 	"github.com/w4jnl/nt/internal/render"
@@ -164,7 +165,7 @@ func (s *Server) tools() []tool {
 		},
 		{
 			name: "todo_list", title: "List todos",
-			about: "The person's todos, the ones in progress first, then overdue, then by due date. Each has todo, the name to give todo_change (path:line), its text, due date, and whether it is in progress or done.",
+			about: "The person's todos, the ones in progress first, then overdue, then by due date. Each has todo, the name to give todo_change (path:line@hash, as it is), its text, due date, and whether it is in progress or done.",
 			props: map[string]any{
 				"folder": str("Only the todos under this folder. Empty: all of them."),
 				"show":   map[string]any{"type": "string", "enum": []string{"open", "done", "all"}, "description": "Which ones. Default open."},
@@ -228,9 +229,9 @@ func (s *Server) tools() []tool {
 		},
 		{
 			name: "todo_change", title: "Change a todo", write: true,
-			about: "Change one todo: done checks it, undo opens it again, start marks it in progress, stop takes that back, due sets or changes its date (when: none removes the date), remove deletes it.",
+			about: "Change one todo: done checks it, undo opens it again, start marks it in progress, stop takes that back, due sets or changes its date (when: none removes the date), remove deletes it. The answer has the todo's new name: a change gives it another. When the todo changed since you listed it, nothing is written: list again.",
 			props: map[string]any{
-				"todo":   str("The todo: path:line as todo_list gives it, or words from its text when only one todo has them."),
+				"todo":   str("The todo: its name as todo_list gives it, path:line@hash, or words from its text when only one todo has them."),
 				"action": map[string]any{"type": "string", "enum": []string{"done", "undo", "start", "stop", "due", "remove"}, "description": "What to do with it."},
 				"when":   str("For due: YYYY-MM-DD, today, tomorrow, mon to sun, +3d, +2w, or none to remove the date."),
 			},
@@ -279,12 +280,12 @@ func (s *Server) tools() []tool {
 		{
 			name: "sync", title: "Sync now", write: true,
 			about: "Commit the notes, merge with the person's other devices and push, now. Writes sync by themselves a few seconds later, so call this only when the person asks to sync.",
-			run: func(scope, json.RawMessage) (any, error) {
+			run: func(sc scope, _ json.RawMessage) (any, error) {
 				out, _, err := ops.Runner{}.Run([]string{"sync"}, nil)
 				if err != nil {
 					return nil, err
 				}
-				return json.RawMessage(out), nil
+				return sc.synced(out)
 			},
 		},
 	}
@@ -298,6 +299,32 @@ func (s *Server) tools() []tool {
 		}
 	}
 	return reads
+}
+
+// synced is a sync's status without the paths of hidden files, which it counts.
+func (sc scope) synced(status []byte) (any, error) {
+	var st map[string]any
+	if err := json.Unmarshal(status, &st); err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"new_conflicts", "conflicts", "skipped"} {
+		paths, ok := st[key].([]any)
+		if !ok {
+			continue
+		}
+		shown, hidden := []any{}, 0
+		for _, p := range paths {
+			if rel, _ := p.(string); sc.hidden(rel) {
+				hidden++
+			} else {
+				shown = append(shown, p)
+			}
+		}
+		if hidden > 0 {
+			st[key], st["hidden_"+key] = shown, hidden
+		}
+	}
+	return st, nil
 }
 
 // MARK: Reading
@@ -337,7 +364,7 @@ func list(sc scope, args json.RawMessage) (any, error) {
 		for _, e := range entries {
 			name := e.Name()
 			rel := path.Join(dir, name)
-			if strings.HasPrefix(name, ".") || sc.hidden(rel) {
+			if strings.HasPrefix(name, ".") || sc.hidden(rel) || e.Type()&os.ModeSymlink != 0 && sc.kept(rel) {
 				continue
 			}
 			switch {
@@ -415,7 +442,7 @@ func search(sc scope, args json.RawMessage) (any, error) {
 	}
 	matches, more := []match{}, 0
 	for _, m := range found {
-		if sc.hidden(m.Path) {
+		if sc.kept(m.Path) {
 			continue
 		}
 		if len(matches) == a.Limit {
@@ -456,7 +483,7 @@ func noteRead(sc scope, args json.RawMessage) (any, error) {
 }
 
 type todoOut struct {
-	Todo    string `json:"todo"` // path:line, the name todo_change takes
+	Todo    string `json:"todo"` // path:line@hash, the name todo_change takes
 	Text    string `json:"text"`
 	Due     string `json:"due,omitempty"`
 	When    string `json:"when,omitempty"`
@@ -471,7 +498,7 @@ type todoOut struct {
 func todoOf(sc scope, it todo.Item) todoOut {
 	t := ops.TodoOf(sc.v, it)
 	return todoOut{
-		Todo: fmt.Sprintf("%s:%d", t.Rel, t.Line), Text: t.Text, Due: t.Due, When: t.When, Late: t.Late,
+		Todo: it.Name(), Text: t.Text, Due: t.Due, When: t.When, Late: t.Late,
 		Doing: t.Doing, Started: t.Started, Done: t.Done, DoneOn: t.DoneOn, Section: t.Section,
 	}
 }
@@ -497,7 +524,7 @@ func todoList(sc scope, args json.RawMessage) (any, error) {
 	}
 	out := []todoOut{}
 	for _, it := range items {
-		if !sc.hidden(it.Path) {
+		if !sc.kept(it.Path) {
 			out = append(out, todoOf(sc, it))
 		}
 	}
@@ -520,7 +547,7 @@ func journalAdd(sc scope, args json.RawMessage) (any, error) {
 		return nil, errors.New("that is more than a journal line takes: make a note with note_new")
 	}
 	if sc.hidden(sc.v.Cfg.Folders.Daily) {
-		return nil, fmt.Errorf("%s is kept from the Claude app on this machine (the setting mcp.hide)", sc.v.Cfg.Folders.Daily)
+		return nil, errKept(sc.v.Cfg.Folders.Daily)
 	}
 	l, err := ops.Append(sc.v, a.Text)
 	if err != nil {
@@ -633,10 +660,11 @@ func noteNew(sc scope, args json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
-	for _, f := range []string{sc.v.Cfg.Folders.Daily, sc.v.Cfg.Folders.Agents, sc.v.Cfg.Folders.Weekly} {
-		if folder == f || strings.HasPrefix(folder, f+"/") {
-			return nil, fmt.Errorf("%s/ is nt's own folder: put the note in another one, and use journal_add for today's journal", f)
-		}
+	if f := sc.v.Reserved(folder); f != "" {
+		return nil, fmt.Errorf("%s/ is nt's own folder: put the note in another one, and use journal_add for today's journal", f)
+	}
+	if folder, err = sc.place(folder); err != nil {
+		return nil, err
 	}
 	if err := check(a.Images); err != nil {
 		return nil, err
@@ -688,8 +716,14 @@ func withoutTitle(body, title string) string {
 func withTags(doc string, tags []string) string {
 	var slugs []string
 	for _, t := range tags {
-		if s := vault.Slug(strings.TrimPrefix(strings.TrimSpace(t), "#")); s != "" {
-			slugs = append(slugs, s)
+		var parts []string // work/q3: a / makes a hierarchy
+		for _, p := range strings.Split(strings.TrimPrefix(strings.TrimSpace(t), "#"), "/") {
+			if s := vault.Slug(p); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if len(parts) > 0 {
+			slugs = append(slugs, strings.Join(parts, "/"))
 		}
 	}
 	if len(slugs) == 0 || !strings.HasPrefix(doc, "---\n") {
@@ -772,7 +806,8 @@ func appendTo(doc, add, heading string) (string, error) {
 	}
 	at := len(lines)
 	if want := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(heading), "#")); want != "" {
-		level, found, fence := 0, -1, false
+		level, found := 0, -1
+		var fence mdparse.Fence
 		var names []string
 		start := 0
 		if len(lines) > 0 && lines[0] == "---" {
@@ -785,11 +820,8 @@ func appendTo(doc, add, heading string) (string, error) {
 		}
 		for i := start; i < len(lines); i++ {
 			l := strings.TrimSpace(lines[i])
-			if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
-				fence = !fence
-			}
 			n := len(l) - len(strings.TrimLeft(l, "#"))
-			if fence || n == 0 || n > 6 || len(l) == n || l[n] != ' ' {
+			if fence.Code(l) || n == 0 || n > 6 || len(l) == n || l[n] != ' ' {
 				continue
 			}
 			name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(l[n:]), "#"))
@@ -887,6 +919,11 @@ func todoAdd(sc scope, args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if folder != "" {
+		if folder, err = sc.place(folder); err != nil {
+			return nil, err
+		}
+	}
 	it, err := ops.AddTodo(sc.v, folder, a.Section, "", strings.TrimSpace(a.Text), strings.TrimSpace(a.Due))
 	if err != nil {
 		return nil, err
@@ -916,7 +953,7 @@ func todoChange(sc scope, args json.RawMessage) (any, error) {
 	}
 	var seen []todo.Item
 	for _, it := range todo.Collect(sc.v) {
-		if !sc.hidden(it.Path) {
+		if !sc.kept(it.Path) {
 			seen = append(seen, it)
 		}
 	}
@@ -924,7 +961,7 @@ func todoChange(sc scope, args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, errors.New(strings.NewReplacer("nt todo --all lists them", "todo_list with show all lists them", "nt todo prints it", "todo_list gives it").Replace(err.Error()))
 	}
-	it, err = ops.ChangeTodo(sc.v, kind, fmt.Sprintf("%s:%d", it.Path, it.Line), strings.TrimSpace(a.When))
+	it, err = ops.ChangeTodo(sc.v, kind, it.Name(), strings.TrimSpace(a.When))
 	if err != nil {
 		return nil, err
 	}
@@ -944,6 +981,9 @@ func folderNew(sc scope, args json.RawMessage) (any, error) {
 		return nil, err
 	}
 	rel, err := sc.rel(a.Path)
+	if err == nil && rel != "" {
+		rel, err = sc.place(rel)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -978,14 +1018,14 @@ func (sc scope) source(p string) (string, error) {
 // landing says why the server does not make the move p plans, or nil: it would put something
 // into a hidden folder, or among what nt compiles.
 func (sc scope) landing(p *move.Plan) error {
-	if sc.hidden(p.To) {
-		return fmt.Errorf("%s is kept from the Claude app on this machine (the setting mcp.hide)", p.To)
+	if sc.kept(p.To) {
+		return errKept(p.To)
 	}
 	return sc.compiled(p.To)
 }
 
 // planOf is a move's plan as the model reads it: what moves, and whose links change.
-func planOf(p *move.Plan) map[string]any {
+func (sc scope) planOf(p *move.Plan) map[string]any {
 	const shown = 50
 	files := []string{}
 	for i, f := range p.Files {
@@ -995,17 +1035,22 @@ func planOf(p *move.Plan) map[string]any {
 		}
 		files = append(files, f.From+" → "+f.To)
 	}
-	links := 0
+	links, hidden := 0, 0
 	notes := []string{}
-	for i, e := range p.Links {
+	for _, e := range p.Links {
 		links += e.Links
-		if i < shown {
+		if sc.kept(e.Path) {
+			hidden++
+		} else if len(notes) < shown {
 			notes = append(notes, e.Path)
 		}
 	}
 	out := map[string]any{"from": p.From, "to": p.To, "folder": p.Folder, "dry_run": p.DryRun, "moved": files, "links_fixed": links}
 	if len(notes) > 0 {
 		out["notes_with_links"] = notes
+	}
+	if hidden > 0 {
+		out["hidden_notes_with_links"] = hidden
 	}
 	if p.Title != "" {
 		out["title"] = p.Title
@@ -1043,7 +1088,7 @@ func moveTool(sc scope, args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return planOf(p), nil
+	return sc.planOf(p), nil
 }
 
 func renameTool(sc scope, args json.RawMessage) (any, error) {
@@ -1072,7 +1117,7 @@ func renameTool(sc scope, args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return planOf(p), nil
+	return sc.planOf(p), nil
 }
 
 func removeTool(sc scope, args json.RawMessage) (any, error) {

@@ -266,7 +266,7 @@ func notesOf(v *vault.Vault, monday, sunday time.Time, rel string) []string {
 		}
 		r := v.RelPath(p)
 		if d.IsDir() {
-			if p != v.Root && (strings.HasPrefix(d.Name(), ".") || reserved(v, r)) {
+			if p != v.Root && (strings.HasPrefix(d.Name(), ".") || v.Reserved(r) != "") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -293,7 +293,7 @@ func notesOf(v *vault.Vault, monday, sunday time.Time, rel string) []string {
 	for _, commit := range commitsIn(v, monday, monday.AddDate(0, 0, 7)) {
 		var notes []string
 		for _, r := range commit {
-			if !seen[r] && !reserved(v, r) && note(path.Base(r)) && !hidden(r) && isFile(v.Abs(r)) {
+			if !seen[r] && v.Reserved(r) == "" && note(path.Base(r)) && !hidden(r) && isFile(v.Abs(r)) {
 				notes = append(notes, r)
 			}
 		}
@@ -345,7 +345,7 @@ const (
 // ends, as it moves days.
 func commitsIn(v *vault.Vault, from, to time.Time) [][]string {
 	start, _ := v.Cfg.DayStart()
-	cmd := exec.Command("git", "-C", v.Root, "log", "--reverse", "--no-renames", "--name-only", "--format=%x00",
+	cmd := exec.Command("git", "-C", v.Root, "-c", "core.quotePath=false", "log", "--reverse", "--no-renames", "--name-only", "--format=%x00",
 		"--since="+from.Add(start).Format(time.RFC3339), "--until="+to.Add(start).Format(time.RFC3339))
 	out, err := cmd.Output()
 	if err != nil {
@@ -404,17 +404,6 @@ func logOf(journal []byte, from, rel string) string {
 }
 
 var datePrefix = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
-
-// reserved is a path in the journals, the agent reports or the weekly digests.
-func reserved(v *vault.Vault, rel string) bool {
-	c := v.Cfg.Folders
-	for _, f := range []string{c.Daily, c.Agents, c.Weekly} {
-		if f != "" && (rel == f || strings.HasPrefix(rel, f+"/")) {
-			return true
-		}
-	}
-	return false
-}
 
 // note is a topic note's file name: markdown, not hidden, not a conflict copy, not the todo
 // list or the agents' guide.

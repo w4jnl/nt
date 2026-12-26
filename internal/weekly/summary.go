@@ -333,8 +333,8 @@ func sections(s string) string {
 		if text == "" || strings.EqualFold(strings.Trim(text, ". "), "nothing") || len(items[cur]) == bulletsMax {
 			continue
 		}
-		if len(text) > bulletMax {
-			text = strings.TrimSpace(text[:bulletMax]) + "…"
+		if t := first(text, bulletMax); t != text {
+			text = strings.TrimSpace(t) + "…"
 		}
 		items[cur] = append(items[cur], text)
 	}
@@ -361,12 +361,12 @@ func paragraph(s string) string {
 			words = append(words, strings.Fields(l)...)
 		}
 	}
-	p := strings.Join(words, " ")
-	if len(p) <= summaryMax {
+	all := strings.Join(words, " ")
+	p := first(all, summaryMax)
+	if p == all {
 		return p
 	}
-	p = p[:summaryMax]
-	if i := strings.LastIndexAny(p, ".!?"); i > summaryMax/2 {
+	if i := strings.LastIndexAny(p, ".!?"); i > len(p)/2 {
 		return p[:i+1]
 	}
 	return strings.TrimSpace(p) + "…"
@@ -384,7 +384,7 @@ type file struct {
 func addedBy(v *vault.Vault, host string, from, to time.Time) (map[string]*file, int) {
 	start, _ := v.Cfg.DayStart()
 	c := v.Cfg.Folders
-	cmd := exec.Command("git", "-C", v.Root, "log", "--no-merges", "--reverse", "-M", "--unified=0", "-p",
+	cmd := exec.Command("git", "-C", v.Root, "-c", "core.quotePath=false", "log", "--no-merges", "--reverse", "-M", "--unified=0", "-p",
 		"--format=%x00", "--grep=^nt: "+regexp.QuoteMeta(host)+" ",
 		"--since="+from.Add(start).Format(time.RFC3339), "--until="+to.Add(start).Format(time.RFC3339),
 		"--", ".", ":(exclude)"+c.Agents, ":(exclude)"+c.Weekly)
@@ -408,7 +408,7 @@ func addedBy(v *vault.Vault, host string, from, to time.Time) (map[string]*file,
 				cur = nil
 				p, ok := strings.CutPrefix(l, "+++ b/")
 				base := path.Base(p)
-				if ok && (journalOK(v, p) || !hidden(p) && !reserved(v, p) && (note(base) || base == "todo.md")) {
+				if ok && (journalOK(v, p) || !hidden(p) && v.Reserved(p) == "" && (note(base) || base == "todo.md")) {
 					cur = &file{made: made}
 					perFile[p] = cur
 				}
@@ -458,10 +458,21 @@ func journalOK(v *vault.Vault, rel string) bool { _, ok := journalDay(v, rel); r
 func clean(todo string) string { return strings.TrimSpace(stamps.ReplaceAllString(todo, "")) }
 
 func cut(s string, n int) string {
-	if len(s) <= n {
+	t := first(s, n)
+	if t == s {
 		return s
 	}
-	return strings.TrimSpace(s[:n]) + " …"
+	return strings.TrimSpace(t) + " …"
+}
+
+// first is the first n characters of s.
+func first(s string, n int) string {
+	for i := range s {
+		if n--; n < 0 {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 func indent(s string) string {

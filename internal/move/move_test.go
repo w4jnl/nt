@@ -246,3 +246,32 @@ func TestRetitle(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameTakesOneLine(t *testing.T) {
+	v := repo(t)
+	for _, name := range []string{"New\n\n- [ ] injected", "New\rx"} {
+		if _, err := Rename(v, "tech/2026-10-20-backups.md", name, false); err == nil {
+			t.Errorf("took %q", name)
+		}
+	}
+	if got := read(t, v, "tech/2026-10-20-backups.md"); !strings.HasPrefix(got, "# Backups\n") {
+		t.Errorf("the note changed:\n%s", got)
+	}
+}
+
+func TestMoveAfterANestedFence(t *testing.T) {
+	v := repo(t)
+	const code = "````md\n```\n[sample](../tech/2026-10-20-backups.md)\n```\n````\n\n"
+	if err := os.WriteFile(v.Abs("inbox/f.md"), []byte(code+"[real](../tech/2026-10-20-backups.md)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Move(v, "tech/2026-10-20-backups.md", "work/", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, v, "inbox/f.md"); got != code+"[real](../work/2026-10-20-backups.md)\n" {
+		t.Errorf("links after the move:\n%s", got)
+	}
+	if got := string(retitle([]byte("````\n```\n# Old\n```\n````\n\n# Old\n"), "Old", "New")); got != "````\n```\n# Old\n```\n````\n\n# New\n" {
+		t.Errorf("retitle:\n%s", got)
+	}
+}

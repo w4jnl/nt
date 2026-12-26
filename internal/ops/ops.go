@@ -25,6 +25,7 @@ import (
 
 	"github.com/w4jnl/nt/internal/config"
 	"github.com/w4jnl/nt/internal/gitsync"
+	"github.com/w4jnl/nt/internal/move"
 	"github.com/w4jnl/nt/internal/scan"
 	"github.com/w4jnl/nt/internal/search"
 	"github.com/w4jnl/nt/internal/todo"
@@ -181,6 +182,7 @@ type Todo struct {
 	Para    int    `json:"para"` // its paragraph in the section, from 0: clients leave a gap where it changes
 	When    string `json:"when"`
 	Late    bool   `json:"late"`
+	Hash    string `json:"hash"` // names its line as it is: rel:line@hash is this todo, also when lines above it came or went
 	Deleted *bool  `json:"deleted,omitempty"`
 }
 
@@ -188,7 +190,7 @@ type Todo struct {
 func TodoOf(v *vault.Vault, it todo.Item) Todo {
 	when, late := it.Word(v.Day(v.Now()))
 	return Todo{Path: v.Abs(it.Path), Rel: it.Path, Line: it.Line, Done: it.Done, Text: it.Text, Due: it.Due,
-		Started: it.Started, Doing: it.InProgress(), DoneOn: it.DoneOn, Section: it.Section, Para: it.Para, When: when, Late: late}
+		Started: it.Started, Doing: it.InProgress(), DoneOn: it.DoneOn, Section: it.Section, Para: it.Para, When: when, Late: late, Hash: it.Hash()}
 }
 
 // TodoList is nt todo --json: {"todos": [...]}.
@@ -249,6 +251,12 @@ func Todos(v *vault.Vault, folder string, done, all bool) ([]todo.Item, error) {
 // root's), or, with after (path:line, or words from a todo's text), to the end of that todo's
 // paragraph.
 func AddTodo(v *vault.Vault, folder, section, after, text, due string) (todo.Item, error) {
+	if folder != "" {
+		var err error // a new folder's name is a slug, and the journals' folder and the others nt keeps take no list
+		if folder, err = move.Folder(v, folder); err != nil {
+			return todo.Item{}, fmt.Errorf("todo add: %w", err)
+		}
+	}
 	at := todo.Place{Folder: folder, Section: section}
 	if after != "" {
 		if folder != "" || section != "" {
@@ -268,7 +276,8 @@ func AddTodo(v *vault.Vault, folder, section, after, text, due string) (todo.Ite
 }
 
 // ChangeTodo checks (done), unchecks (undo), marks in progress (start) or open again (stop),
-// deletes (rm) or dates (due, to when) the todo match names: path:line, or words from its text.
+// deletes (rm) or dates (due, to when) the todo match names: path:line@hash, path:line, or words
+// from its text.
 func ChangeTodo(v *vault.Vault, kind, match, when string) (todo.Item, error) {
 	today := v.Day(v.Now())
 	date := ""
@@ -319,17 +328,30 @@ func TodoWant(kind string) func(todo.Item) bool {
 	}[kind]
 }
 
-var lineRef = regexp.MustCompile(`^(.+\.md):(\d+)$`)
+var lineRef = regexp.MustCompile(`^(.+\.md):(\d+)(?:@([0-9a-f]+))?$`)
 
 // MatchTodo picks the todo match names among those want accepts: path:line, else the one whose
-// text holds match (case does not matter), else the one whose text is match.
+// text holds match (case does not matter), else the one whose text is match. With the hash a
+// list gives, path:line@hash is the todo whose line is still that one: at path:line, else the
+// only such line of the note; path:line alone, as a person types it, is what is there now.
 func MatchTodo(items []todo.Item, match string, want func(todo.Item) bool) (todo.Item, error) {
 	if m := lineRef.FindStringSubmatch(match); m != nil {
 		n, _ := strconv.Atoi(m[2])
+		var same []todo.Item
 		for _, it := range items {
-			if it.Path == m[1] && it.Line == n {
+			if it.Path != m[1] || m[3] != "" && it.Hash() != m[3] {
+				continue
+			}
+			if it.Line == n {
 				return it, nil
 			}
+			same = append(same, it)
+		}
+		if m[3] != "" {
+			if len(same) == 1 {
+				return same[0], nil
+			}
+			return todo.Item{}, fmt.Errorf("the todo %s changed since it was listed, and nothing is written: nt todo --all lists them", match)
 		}
 		return todo.Item{}, fmt.Errorf("no todo at %s: nt todo --all lists them", match)
 	}

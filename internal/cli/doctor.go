@@ -58,6 +58,7 @@ func runDoctor(args []string) int {
 		add("repository", "ok", "%s (format %d)", tilde(v.Root), v.Cfg.Format)
 		gitChecks(v.Root, add)
 		checks = append(checks, linkCheck(v))
+		hideCheck(v.Root, m, add)
 	}
 	syncChecks(m, add)
 	mcpCheck(m, add)

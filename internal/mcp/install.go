@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/w4jnl/nt/internal/config"
 )
 
 // Each client starts the servers its config names: most in a JSON file under "mcpServers", Codex
@@ -180,25 +182,7 @@ func write(path string, top, servers map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(path, append(out, '\n'))
-}
-
-// writeFile puts data at path through a temp file beside it.
-func writeFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".nt-tmp-*")
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	if err := errors.Join(werr, f.Close()); err != nil {
-		os.Remove(f.Name())
-		return err
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		os.Remove(f.Name())
-		return err
-	}
-	return nil
+	return config.WriteConfig(path, append(out, '\n'))
 }
 
 // Install names bin as the client's nt server in its config file, which is made when the

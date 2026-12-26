@@ -93,7 +93,7 @@ func runConfigGet(args []string) int {
 }
 
 // nt config set <key> <value…>: one setting, in the file it lives in. The words of the value
-// are one value: nt config set pins tech work.
+// are one value; of a list each is an item: nt config set pins tech work.
 func runConfigSet(args []string) int {
 	pos, err := positional("config set", args)
 	if err != nil {
@@ -106,7 +106,11 @@ func runConfigSet(args []string) int {
 	if !ok {
 		return fail(fmt.Errorf("config set: %q is not a setting; nt config lists them", pos[0]))
 	}
-	raw := strings.Join(pos[1:], " ")
+	sep := " "
+	if s.Kind == "list" {
+		sep = ","
+	}
+	raw := strings.Join(pos[1:], sep)
 	where, err := ops.SetSetting(s, raw)
 	if err != nil {
 		return fail(fmt.Errorf("config set: %w", err))

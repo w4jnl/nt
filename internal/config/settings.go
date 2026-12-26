@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -150,8 +149,10 @@ func (s Setting) TOML(raw string) (string, error) {
 		return quote(raw), nil
 	case "list":
 		var items []string
-		for _, f := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' }) {
-			items = append(items, quote(strings.Trim(f, "/")))
+		for _, f := range strings.Split(raw, ",") { // a folder's name can have a space
+			if f = strings.Trim(strings.TrimSpace(f), "/"); f != "" {
+				items = append(items, quote(f))
+			}
 		}
 		return "[" + strings.Join(items, ", ") + "]", nil
 	}
@@ -184,12 +185,17 @@ func Edit(data []byte, key, value string) []byte {
 	if i := strings.LastIndexByte(key, '.'); i > 0 {
 		table, name = key[:i], key[i+1:]
 	}
-	lines := strings.SplitAfter(string(data), "\n")
+	text := string(data)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	lines := strings.SplitAfter(text, "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
 	cur, last, header, firstTable, commented := "", -1, -1, -1, -1
-	for i, l := range lines {
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
 		t := strings.TrimSpace(l)
 		if strings.HasPrefix(t, "[") {
 			if firstTable < 0 {
@@ -206,7 +212,10 @@ func Edit(data []byte, key, value string) []byte {
 		}
 		if c, ok := strings.CutPrefix(t, "#"); ok {
 			if k, _, ok := strings.Cut(c, "="); ok && strings.TrimSpace(k) == name && commented < 0 {
-				commented = i
+				var v map[string]any // a setting put in a comment, not a sentence about one
+				if _, err := toml.Decode(c, &v); err == nil {
+					commented = i
+				}
 			}
 			continue
 		}
@@ -214,17 +223,18 @@ func Edit(data []byte, key, value string) []byte {
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(k) == name {
-			end := i
-			if v := l[strings.Index(l, "=")+1:]; strings.Contains(stripComment(v), "[") && !strings.Contains(stripComment(v), "]") {
-				for end+1 < len(lines) && !strings.Contains(stripComment(lines[end]), "]") {
-					end++ // a list over several lines goes as a whole, up to its ]
-				}
+		end := i
+		if v := l[strings.Index(l, "=")+1:]; strings.Contains(stripComment(v), "[") && !strings.Contains(stripComment(v), "]") {
+			for end+1 < len(lines) && !strings.Contains(stripComment(lines[end]), "]") {
+				end++ // a list over several lines goes as a whole, up to its ]
 			}
+		}
+		if strings.TrimSpace(k) == name {
 			repl := withComment(l, l, name, value)
 			lines = append(lines[:i], append([]string{repl}, lines[end+1:]...)...)
 			return []byte(strings.Join(lines, ""))
 		}
+		i = end
 		last = i
 	}
 	switch {
@@ -241,9 +251,6 @@ func Edit(data []byte, key, value string) []byte {
 		at := last + 1
 		lines = append(lines[:at], append([]string{name + " = " + value + "\n"}, lines[at:]...)...)
 	default:
-		if len(lines) > 0 && !strings.HasSuffix(lines[len(lines)-1], "\n") {
-			lines[len(lines)-1] += "\n"
-		}
 		lines = append(lines, "\n["+table+"]\n", name+" = "+value+"\n")
 	}
 	return []byte(strings.Join(lines, ""))
@@ -308,7 +315,7 @@ func CheckRepo(data []byte) error {
 	if _, err := r.DayStart(); err != nil {
 		return fmt.Errorf("day_starts: %w", err)
 	}
-	return nil
+	return r.checkFolders()
 }
 
 // SetMachine sets key in this machine's config file, which it writes from the template when
@@ -337,27 +344,5 @@ func SetMachine(key, raw string) ([]byte, error) {
 	if bytes.Equal(out, old) {
 		return out, nil
 	}
-	return out, writeAtomic(p, out)
-}
-
-// writeAtomic writes data to path through a temp file renamed over it.
-func writeAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".nt-tmp-*")
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(f.Name())
-		return err
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		os.Remove(f.Name())
-		return err
-	}
-	return nil
+	return out, WriteConfig(p, out)
 }

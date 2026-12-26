@@ -5,6 +5,8 @@
 package todo
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/w4jnl/nt/internal/mdparse"
 	"github.com/w4jnl/nt/internal/vault"
 )
 
@@ -38,6 +41,16 @@ type Item struct {
 	Para    int    `json:"para,omitempty"`    // which paragraph of its section it is in, from 0: a blank line starts the next
 	Raw     string `json:"-"`                 // the line as it is in the file
 }
+
+// Hash names the todo's line as it was read: the start of the SHA-256 of the line in the file.
+// With path:line it names the todo also when lines above it came or went (docs/format.md §12).
+func (it Item) Hash() string {
+	sum := sha256.Sum256([]byte(it.Raw))
+	return hex.EncodeToString(sum[:3])
+}
+
+// Name is the todo as a client names it to nt: path:line@hash.
+func (it Item) Name() string { return fmt.Sprintf("%s:%d@%s", it.Path, it.Line, it.Hash()) }
 
 var (
 	// a list item whose text starts with a checkbox: "- [ ] text", "* [x] text", "1. [ ] text"
@@ -82,23 +95,16 @@ func Parse(rel string, data []byte) []Item {
 	if !on {
 		return nil
 	}
-	fence, section := "", ""
+	var fence mdparse.Fence
+	section := ""
 	para, any, blank := 0, false, false // the paragraph in the section, whether it has a todo yet, a blank line since
 	for i := start; i < len(lines); i++ {
 		l := strings.TrimRight(lines[i], "\r")
-		t := strings.TrimLeft(l, " \t")
-		if t == "" && fence == "" {
+		if fence.Code(l) {
+			continue
+		}
+		if strings.TrimSpace(l) == "" {
 			blank = true
-			continue
-		}
-		if fence != "" {
-			if strings.HasPrefix(t, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = t[:3]
 			continue
 		}
 		if m := headingRe.FindStringSubmatch(l); m != nil {
@@ -499,17 +505,10 @@ func headingText(s string) string {
 func addTo(rel string, doc []byte, section, line string) ([]byte, int) {
 	lines := strings.Split(string(doc), "\n")
 	_, start := enabled(rel, lines)
-	head, end, fence := -1, len(lines), ""
+	head, end := -1, len(lines)
+	var fence mdparse.Fence
 	for i := start; i < len(lines); i++ {
-		t := strings.TrimLeft(strings.TrimRight(lines[i], "\r"), " \t")
-		if fence != "" {
-			if strings.HasPrefix(t, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = t[:3]
+		if fence.Code(lines[i]) {
 			continue
 		}
 		m := headingRe.FindStringSubmatch(strings.TrimRight(lines[i], "\r"))
