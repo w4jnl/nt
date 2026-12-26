@@ -626,14 +626,18 @@ final class Workspace {
         await setDone(t, !t.done)
     }
 
-    /// setDone checks a todo (done) or opens it again, through nt.
-    func setDone(_ t: Todo, _ done: Bool) async {
-        await todo([done ? "done" : "undo", t.id])
+    /// setDone checks a todo (done) or opens it again, through nt, and gives the todo as it is
+    /// now, nil when nt did not write it. A second change takes that one: the first gave the
+    /// line, and so the todo's name, another form.
+    @discardableResult
+    func setDone(_ t: Todo, _ done: Bool) async -> Todo? {
+        guard let out = await todoOutput([done ? "done" : "undo", t.name]) else { return nil }
+        return try? JSONDecoder().decode(Todo.self, from: out)
     }
 
     /// setStarted marks a todo in progress (started:), or open again, through nt.
     func setStarted(_ t: Todo, _ started: Bool) async {
-        await todo([started ? "start" : "stop", t.id])
+        await todo([started ? "start" : "stop", t.name])
     }
 
     /// todosOn says whether a note's task lines are todos, read from the file as the menu asks.
@@ -651,7 +655,7 @@ final class Workspace {
 
     /// setDue sets a todo's due date from words: fri, +3d, 2026-11-03; none clears it.
     func setDue(_ t: Todo, _ when: String) async {
-        await todo(["due", t.id, when])
+        await todo(["due", t.name, when])
     }
 
     /// find searches for what a note asked, a tag in its frontmatter (#homelab): in the palette
@@ -670,7 +674,7 @@ final class Workspace {
     /// named (made when missing); or, with after, at the end of the paragraph that todo is in.
     /// due:fri in the text sets its due date.
     func addTodo(_ text: String, in folder: String = "", section: String = "", after: Todo? = nil) async -> Bool {
-        if let after { return await todo(["add", "--after", after.id, "--", text]) }
+        if let after { return await todo(["add", "--after", after.name, "--", text]) }
         return await todo(["add"] + (folder.isEmpty ? [] : ["--in", folder]) + (section.isEmpty ? [] : ["--section", section]) + ["--", text])
     }
 
@@ -691,22 +695,24 @@ final class Workspace {
     #endif
 
     @discardableResult
-    private func todo(_ args: [String]) async -> Bool {
-        guard let nt else { return false }
+    private func todo(_ args: [String]) async -> Bool { await todoOutput(args) != nil }
+
+    /// todoOutput is what nt todo printed, nil when it failed, which the app says.
+    private func todoOutput(_ args: [String]) async -> Data? {
+        guard let nt else { return nil }
         await editor?.save() // the note on screen may hold the todo
-        var ok = false
+        var printed: Data?
         do {
             let out = try await nt.run(["todo", args[0], "--json"] + args.dropFirst()) // before a --, which ends the flags
-            ok = out.status == 0
-            if !ok { say(NTError.message(out.stderr)) }
+            if out.status == 0 { printed = out.stdout } else { say(NTError.message(out.stderr)) }
             #if !os(macOS)
-            if ok { await wrote() }
+            if printed != nil { await wrote() }
             #endif
         } catch {
             say(error.localizedDescription)
         }
         await loadTodos()
-        return ok
+        return printed
     }
 
     /// reports are a day's agent reports, read from their frontmatter, the latest session first.

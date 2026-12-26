@@ -245,7 +245,7 @@ func (s *Server) instructions() string {
 	var folders []string
 	for _, rel := range style.All(v.Root) {
 		switch {
-		case sc.hidden(rel):
+		case sc.kept(rel):
 		case style.Folder(rel) == "":
 			if ns := style.For(v.Root, ""); len(ns) == 1 {
 				b.WriteString("\n\nThe person's own style, from style.md in the root of the notes. It comes before the recommendations above; where it says nothing, they hold.\n\n")

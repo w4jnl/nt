@@ -230,8 +230,8 @@ func (r Runner) run(cmd string, args []string, stdin []byte) ([]byte, int, error
 			return nil, 1, fmt.Errorf("status: %w", err)
 		}
 		out, code, err := answer(st, nil)
-		if code == 0 && st.State == "error" {
-			code = 1
+		if code == 0 && (st.State == "error" || st.State == "auth") {
+			code, err = 1, errors.New("sync: "+st.Message)
 		}
 		return out, code, err
 	}

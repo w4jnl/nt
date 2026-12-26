@@ -123,10 +123,10 @@ func Import(v *vault.Vault, stateDir string, rec Record, now time.Time) (rel str
 		e.rel, r = newImported(v, rec, host, project, created)
 	}
 	wasEnded := r.Get("ended") != ""
-	for _, f := range []field{{"type", "agent-report"}, {"schema", "1"}, {"agent", rec.Agent}, {"host", host},
+	for _, f := range [][2]string{{"type", "agent-report"}, {"schema", "1"}, {"agent", rec.Agent}, {"host", host},
 		{"session", rec.Session}, {"cwd", rec.Cwd}, {"git_branch", rec.Branch}, {"git_head", rec.Head}, {"model", rec.Model}} {
-		if f.value != "" || f.key == "git_branch" || f.key == "git_head" {
-			r.Set(f.key, f.value)
+		if f[1] != "" || f[0] == "git_branch" || f[0] == "git_head" {
+			r.Set(f[0], f[1])
 		}
 	}
 	// ended is set once: a session flok still has ended adds its turns all the same; an end before
@@ -236,9 +236,9 @@ func newImported(v *vault.Vault, rec Record, host, project string, created time.
 	day := v.Day(created)
 	rel := reportPath(v, day, host, rec.Agent, project, rec.Session)
 	r := newReport()
-	for _, f := range []field{{"type", "agent-report"}, {"schema", "1"}, {"date", day.Format("2006-01-02")},
+	for _, f := range [][2]string{{"type", "agent-report"}, {"schema", "1"}, {"date", day.Format("2006-01-02")},
 		{"created", stamp(created)}, {"project", project}} {
-		r.Set(f.key, f.value)
+		r.Set(f[0], f[1])
 	}
 	return rel, r
 }
@@ -414,7 +414,7 @@ func duration(s int) string {
 
 // line is a log line: "- " and the text, at most 200 characters.
 func line(s string) string {
-	s = "- " + s
+	s = "- " + oneLine(s)
 	if utf8.RuneCountInString(s) > 200 {
 		s = string([]rune(s)[:199]) + "…"
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/w4jnl/nt/internal/agents"
+	"github.com/w4jnl/nt/internal/config"
 )
 
 func TestReportChecks(t *testing.T) {
@@ -82,6 +83,25 @@ func TestRuns(t *testing.T) {
 	} {
 		if got := runs(bin); got != want {
 			t.Errorf("runs(%q) = %v, want %v", bin, got, want)
+		}
+	}
+}
+
+func TestHideCheck(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Private Stuff"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		hide []string
+		want string // in the warning; "" none
+	}{{nil, ""}, {[]string{"Private Stuff/"}, ""}, {[]string{"Private", "Stuff"}, "Private and Stuff"}} {
+		var m config.Machine
+		m.MCP.Hide = tc.hide
+		got := ""
+		hideCheck(root, m, func(_, state, format string, a ...any) { got = state + " " + fmt.Sprintf(format, a...) })
+		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("hide %v: %q", tc.hide, got)
 		}
 	}
 }

@@ -55,7 +55,9 @@ Decisions taken with the user (2026-10-26):
 1. Recover first. If `MERGE_HEAD` exists or there are unmerged files, resolve them before anything else. If a rebase is in progress, HEAD is detached, or the branch is wrong, stop and record the error in `status.json`.
 2. Put the `## Log` of the week's past journals back in time order where merges left them out of it (docs/format.md §5); today's is left alone. Then `git add -A`.
    - Files over 20 MB are skipped, with a warning.
-   - Commit message: `nt: <host> · 3 files (daily, agents)`.
+   - Commit message: `nt: <host> · 3 files (daily, agents)`. Commits are never signed: a background sync has nobody to unlock the key.
+   - When over 20 files and a third of the notes are gone from the folder, sync stops with an error and pushes nothing: a clone cut off halfway or a half-restored backup looks like that. Moved files don't count. Someone who meant it commits the deletion with git, and the next sync pushes it.
+   - A digest, a weekly digest or a past journal that can't be written doesn't stop the sync; the message says so.
 3. `git fetch`, then `git merge --no-edit origin/main`. This is explicit, so the global `pull.rebase` doesn't apply, and it fast-forwards when possible.
    - If `origin/main` doesn't exist yet, push with `-u`.
 4. Resolve conflicts per file from the index stages:
@@ -68,11 +70,11 @@ Decisions taken with the user (2026-10-26):
    | Journals | Merged with union, so they don't conflict. |
 
    There are never conflict markers in the tree.
-5. Push. A non-fast-forward rejection is retried up to 5 times with jitter. A network or auth failure sets `offline` and waits for the next cycle.
+5. Push. A non-fast-forward rejection is retried up to 5 times with jitter. A network failure sets `offline` and waits for the next cycle. A refused key, or a host key that is not the known one, sets `auth`: waiting does not help. A fetch or push ends after 5 minutes, as `offline`, so a dead connection does not hold the sync lock.
 
-**Environment.** nt runs git with `GIT_TERMINAL_PROMPT=0` and, unless the person set their own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), `GIT_SSH_COMMAND="ssh -oBatchMode=yes -oConnectTimeout=10"`. The launchd/systemd unit sets an explicit PATH, and `GIT_TERMINAL_PROMPT=0` too.
+**Environment.** nt runs git with `GIT_TERMINAL_PROMPT=0` and, unless the person set their own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), `GIT_SSH_COMMAND="ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=3"`. The launchd/systemd unit sets an explicit PATH, and `GIT_TERMINAL_PROMPT=0` too.
 
-**Status** is written to `$XDG_STATE_HOME/nt/status.json`: synced, ↑N ahead, conflicts, offline, error. The TUI and flok read it. A new conflict also sends an OS notification (`osascript`, or `notify-send` on Linux).
+**Status** is written to `$XDG_STATE_HOME/nt/status.json`: synced, ↑N ahead, waiting (for the editor to close before merging), conflicts, offline, auth, error. `last_synced` is when the notes last matched the remote; once that is over a day ago, every client says so. The TUI and flok read it. A new conflict also sends an OS notification (`osascript`, or `notify-send` on Linux).
 
 **Editing safety.** While `nt` has nvim open, it holds `.git/nt-edit`. Sync still commits but skips the merge until nvim exits. This avoids nvim's W12 prompt silently reverting the incoming change. In an nvim started any other way, the nvim plugin holds it only while a note has unsaved changes, the one time a merge underneath can conflict; a long-lived nvim does not block merges for days, and the notes a merge changed reload.
 
@@ -91,7 +93,7 @@ Decisions taken with the user (2026-10-26):
 
 **nt's old hooks.** nt 0.7 and before installed hooks of its own in Claude Code's `settings.json` and `~/.copilot/hooks/nt.json`, which ran `nt agent start|turn|end`; flok replaced them (below). `nt agent start|turn|end` now reads the payload and does nothing, so a machine that still has them sees no error. `nt doctor` warns while they are there, and `nt uninstall --hooks` takes them out of every event, other hooks kept and the settings backed up first. A later nt drops both.
 
-**`nt agent write [--status s] [--summary text] [--session ID]`.** The agent's own rich report (Done / Decisions / Open), read from stdin. Without `--session` it fills the latest report whose session started in the working folder or one above it; with none, it starts one, so an agent flok does not follow can report too.
+**`nt agent write [--status s] [--summary text] [--session ID]`.** The agent's own rich report (Done / Decisions / Open), read from stdin. Without `--session` it fills the report of this machine's session that started in the working folder, or the nearest one above it: one that still runs before one that ended, then the latest. When two that run today started in the same folder, it writes nothing and names them, since nothing says which one is writing. With no report, it starts one, so an agent flok does not follow can report too.
 
 **`nt digest [date]`.**
 - Builds the day's `README.md` from the reports' frontmatter, grouped by project: status, summary, link.
@@ -141,7 +143,7 @@ Text from a note, a file's name included, goes to the terminal without escape se
 | `nt rm <note\|folder> [--dry-run]` | Delete a note, with the images no other note uses and its line in the journal of its day, or an empty folder, as the browser's `D` does; `--json` says what goes and how many notes link to it |
 | `nt todo [folder] [--done\|--all]` | The open todos in every note, or under folder, overdue first; or the done ones, or all (Todos, below) |
 | `nt todo add "text" [--due when] [--in folder] [--section name] [--after <todo>]` | A new todo at the end of `## Inbox` in `todo.md`, the root's or the folder's; or of the section named, made when missing; or of the paragraph `<todo>` is in |
-| `nt todo done\|undo\|start\|stop\|rm <todo>`, `nt todo due <todo> <when>` | Check, uncheck, mark in progress (`started:`) or open again, delete a todo, or set its due date (`none` clears it); `<todo>` is `path:line` or words from its text |
+| `nt todo done\|undo\|start\|stop\|rm <todo>`, `nt todo due <todo> <when>` | Check, uncheck, mark in progress (`started:`) or open again, delete a todo, or set its due date (`none` clears it); `<todo>` is `path:line`, `path:line@hash` with the `hash` the JSON gives (docs/format.md §12), or words from its text |
 | `nt todo on\|off <note>` | The note's task lines are todos, or a checklist: `todos:` in its frontmatter (docs/format.md §12) |
 | `nt paste <note> [--name words] [--from file]` | Save the clipboard's image, or the image file `--from` names, as `assets/YYYY-MM-DD-<name>.png` beside the note and print its `![name](assets/…)` line; nvim maps a key to it, the Mac app pastes and drops through it |
 | `nt style [folder]` | The person's own rules for writing and drawing that hold for a folder or a note: `style.md` in the root, then in each folder on the way down, the nearest last (docs/format.md §15). For agents, before they write. Nothing when there is none (`--json`: `rel`, `text`) |
@@ -273,12 +275,12 @@ It finds the repository with `nt _editor repo`, never a fixed path, and does not
   | `list` | The folders and notes in a folder, newest first, with titles; `recursive` for a whole structure |
   | `search` | `nt s`: the lines that match, with path and line |
   | `note_read` | A note's markdown, its title and its `sha` |
-  | `todo_list` | `nt todo`: open, done or all, each named `path:line` |
+  | `todo_list` | `nt todo`: open, done or all, each named `path:line@hash` |
   | `journal_add` | `nt a`: a timestamped line in today's journal |
   | `note_new` | `nt n` with the body, tags and images in one call: nt names the file and writes the frontmatter and title; a folder that is missing is made |
   | `note_append` | Markdown at the end of a note, or at the end of the section under a heading; images too |
   | `note_write` | The note's whole new text, written only when the note is still the one read (`sha`), as an editor's save (§8) |
-  | `todo_add`, `todo_change` | `nt todo add`, in a folder's list and under a section when named; done, undo, start, stop, due (`none` clears) and remove |
+  | `todo_add`, `todo_change` | `nt todo add`, in a folder's list and under a section when named; done, undo, start, stop, due (`none` clears) and remove; the answer has the todo's new name |
   | `folder_new` | `nt mkdir`, with the folders above it |
   | `move`, `rename` | `nt mv` and `nt rename`: links fixed, images along; `dry_run` says what would change |
   | `remove` | `nt rm`: a note with its unshared images and journal line, or an empty folder; `dry_run` |
@@ -288,7 +290,7 @@ It finds the repository with `nt _editor repo`, never a fixed path, and does not
 - **How to write.** The server's instructions, which a client reads when it connects, end with the skill's writing style in short (§3: Simplified Technical English, lists for steps, tables for facts, GitHub alerts), worded as a recommendation: the person's own request, or the style a note already has, comes first (added 2026-11-25). After it come when and how to draw, with the skill's `drawing.svg` as the pattern, then the person's own style: the root's `style.md` in full, and the paths of the folders' ones, to read with `note_read` before writing there. They are read when the client connects, so a change to `style.md` holds from the next connection. A style note in a folder of `mcp.hide` is left out.
 - **Images.** `note_new` and `note_append` take image files (svg, png, jpg, gif, webp; an SVG as text, the others as base64; at most 5 MB each). The text names each by its file name, `![alt](chart.svg)`; nt saves it as `assets/YYYY-MM-DD-chart.svg` beside the note (docs/format.md §3) and points the link there. An image the text does not name is added at the end.
 - **What it refuses.** A path is a path from the root of the notes: an absolute path, one that leaves the repository (`..`, or a symlink that leads out) and a name that starts with a dot are refused, and nothing is written. A note is at most 1 MB. The agents' reports and the weekly digests are read, never written, and nothing moves into their folders. What a tool refuses comes back as the tool's error, in words the model can act on.
-- **Hidden folders.** The machine setting `mcp.hide` lists folders the server is kept from, with all they hold: they are not listed, searched or read, their todos are not shown, and nothing is written, moved or renamed into, out of or around them. It is read on every call, so a change holds from the next one, and the server has no tool that changes a setting. A link to a hidden note in another note still shows as written.
+- **Hidden folders.** The machine setting `mcp.hide` lists folders the server is kept from, with all they hold: they are not listed, searched or read, their todos are not shown, and nothing is written, moved or renamed into, out of or around them. It is read on every call, so a change holds from the next one, and the server has no tool that changes a setting. A folder is hidden in any letter case and through a link inside the notes, and so is a name that nt would turn into its own. A plan of a move and the result of a sync count hidden notes and do not name them. `nt doctor` warns when a name in `mcp.hide` is no folder. The value is a list with commas, so a folder's name can have a space. A link to a hidden note in another note still shows as written.
 - **Installing.** `nt install --mcp` writes the entry `nt` under `mcpServers` in the app's `claude_desktop_config.json` (`~/Library/Application Support/Claude/` on macOS), with this nt's full path, `mcp` as its argument and a `PATH` that finds git and rg, since the app starts it without the shell's; the rest of the file stays, and a file that is not JSON is left alone. The repository is the one nt's own config names. `nt doctor` says which nt the app runs and what it is kept from, and fails when that nt is gone.
 - **Other clients** (added 2026-11-14). `nt install --mcp=<names>` writes the same server for the clients a comma list names, and `nt uninstall` takes the same names; `--read-only` holds for each named. `--mcp=all` writes for those on this machine and names the ones it left; a machine without the Claude app, a server, takes `--mcp=copilot` or `--mcp=all`. `internal/mcp` keeps them as a table:
 
@@ -880,8 +882,12 @@ git over ssh to the person's remote. The design: https://claude.ai/artifact/SWFx
   - The key reaches libssh2 in OpenSSH's own format: its mbedTLS reader of PEM cannot take a
     key from memory.
   - GitHub's host keys are pinned; another host is trusted the first time and refused if its key
-    changes. A refused key is tried once, and like an unreachable remote it is offline, as for
-    the command line.
+    changes. A refused key is tried once and is `auth`, as for the command line. libgit2 waits
+    10 s to connect and 30 s for an answer.
+  - iOS can end the app at any moment. A clone is made in `notes.partial` and renamed when it is
+    whole. Before nt starts, `LibGit.recover` removes the lock files a killed call left, and puts
+    a merge cut off while it was checked out back to HEAD, for the next sync to merge again.
+  - Sync has a queue of its own, so a save does not wait for the network.
   - `make ios-ssh-test` checks it in the simulator against a throwaway sshd.
 - **The reader (step 2).** `app/shared` holds Brand, the model, the editor's web view and the
   Todos, Calendar and Agents views; `NT` is a process on the Mac and the core on iOS.

@@ -23,7 +23,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    MARKETING_VERSION: "0.6.0"
+    MARKETING_VERSION: "0.0.0" # make passes the released version (IOS_VERSION)
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: $(NT_TEAM_ID)
@@ -48,6 +48,7 @@ targets:
       base:
         PRODUCT_NAME: nt
         PRODUCT_MODULE_NAME: Nt
+        SWIFT_OBJC_BRIDGING_HEADER: Nt/Git/Timeouts.h
         PRODUCT_BUNDLE_IDENTIFIER: nl.w4j.nt.ios
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

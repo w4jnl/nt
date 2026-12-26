@@ -92,24 +92,8 @@ func text(lines []string) func(i int) bool {
 			}
 		}
 	}
-	fence := ""
-	return func(i int) bool {
-		if i < start {
-			return false
-		}
-		t := strings.TrimSpace(lines[i])
-		if fence != "" {
-			if strings.HasPrefix(t, fence) {
-				fence = ""
-			}
-			return false
-		}
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = t[:3]
-			return false
-		}
-		return true
-	}
+	var fence Fence
+	return func(i int) bool { return i >= start && !fence.Code(lines[i]) }
 }
 
 // Rewrite gives fn every link Parse finds, in order, and writes back what fn changes: the text

@@ -94,14 +94,20 @@ func (b *browser) syncBadge() string {
 		badge = paint(theme.Synced, "local")
 	case "unpushed":
 		badge = paint(theme.Unpushed, strconv.Itoa(st.Ahead)+" unpushed")
+	case "waiting":
+		badge = paint(theme.Waiting, "waiting")
 	case "offline":
 		badge = paint(theme.Offline, "offline")
+	case "auth":
+		badge = paint(theme.Conflict, "key refused")
 	case "conflict":
 		badge = paint(theme.Conflict, plural(len(st.Conflicts), "conflict"))
 	default:
 		badge = paint(theme.Conflict, "sync error")
 	}
-	if age := time.Since(st.At); age > 10*time.Minute && st.State != "error" {
+	if age, stale := st.Stale(time.Now()); stale && st.State != "synced" {
+		badge += b.st.Faint.Render(" · last synced " + ago(age))
+	} else if age := time.Since(st.At); age > 10*time.Minute && st.State != "error" {
 		badge += b.st.Faint.Render(" · " + ago(age))
 	}
 	return badge

@@ -83,6 +83,42 @@ func TestDayStarts(t *testing.T) {
 	}
 }
 
+// TestDayStartsWhenTheClocksChange: day_starts is a time on the clock, also on the days with 23
+// and 25 hours.
+func TestDayStartsWhenTheClocksChange(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Skip(err)
+	}
+	v := newVault(t)
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Date(2026, 3, 29, 3, 30, 0, 0, berlin), "2026-03-28"},
+		{time.Date(2026, 3, 29, 4, 30, 0, 0, berlin), "2026-03-29"},
+		{time.Date(2026, 10, 25, 3, 30, 0, 0, berlin), "2026-10-24"},
+		{time.Date(2026, 10, 25, 4, 0, 0, 0, berlin), "2026-10-25"},
+	} {
+		if got := v.Day(tc.at).Format("2006-01-02"); got != tc.want {
+			t.Errorf("%s belongs to %s, want %s", tc.at, got, tc.want)
+		}
+	}
+}
+
+func TestReserved(t *testing.T) {
+	v := newVault(t)
+	for rel, want := range map[string]string{"daily": "daily", "Daily/2026/x.md": "daily", "AGENTS/2026": "agents",
+		"weekly/2026": "weekly", "dailyx": "", "work/daily": "", "": ""} {
+		if got := v.Reserved(rel); got != want {
+			t.Errorf("Reserved(%q) = %q, want %q", rel, got, want)
+		}
+	}
+	if !Under("\u00dcbung/x", "u\u0308bung") {
+		t.Error("two forms of one accent are two folders")
+	}
+}
+
 func TestRelLink(t *testing.T) {
 	for _, tc := range []struct{ from, to, want string }{
 		{"daily/2026/2026-10-26.md", "daily/2026/2026-10-25.md", "2026-10-25.md"},
@@ -187,6 +223,8 @@ func TestAddToSection(t *testing.T) {
 		{"# T\n\nwritten by hand\n", "# T\n\nwritten by hand\n\n## Log\n\n- x\n"},
 		{"", "## Log\n\n- x\n"},
 		{"## Log\n- a", "## Log\n- a\n- x\n"},
+		{"```\n## Log\n```\n\n## Log\n- a\n```\n# b\n```\n", "```\n## Log\n```\n\n## Log\n- a\n```\n# b\n```\n- x\n"},
+		{"```\nnever closed\n\n## Log\n- a\n", "```\nnever closed\n\n## Log\n- a\n- x\n"},
 	} {
 		if got := string(AddToSection([]byte(tc.doc), "Log", "- x")); got != tc.want {
 			t.Errorf("%q:\ngot  %q\nwant %q", tc.doc, got, tc.want)
@@ -397,6 +435,7 @@ func TestSortLog(t *testing.T) {
 		{"the night belongs to the day before it", "## Log\n- 01:30 late\n- 23:00 evening\n- 09:00 morning\n", "## Log\n- 09:00 morning\n- 23:00 evening\n- 01:30 late\n"},
 		{"a line the merge left twice", "## Log\n- 10:01 a\n- 10:03 b\n- 10:01 a\n", "## Log\n- 10:01 a\n- 10:03 b\n"},
 		{"a line without a time stays with the one before", "## Log\nintro\n- 10:05 c\n- no time\n- 10:01 a\n", "## Log\nintro\n- 10:01 a\n- 10:05 c\n- no time\n"},
+		{"a heading in code is code", "## Log\n- 10:05 c\n```\n## x\n```\n- 10:01 a\n", "## Log\n- 10:01 a\n- 10:05 c\n```\n## x\n```\n"},
 		{"no Log", "# D\n\n- 10:05 c\n- 10:01 a\n", "# D\n\n- 10:05 c\n- 10:01 a\n"},
 	} {
 		if got := string(SortLog([]byte(c.in), h4)); got != c.want {

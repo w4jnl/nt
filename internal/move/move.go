@@ -101,6 +101,9 @@ func Move(v *vault.Vault, from, to string, dry bool) (*Plan, error) {
 // title. A folder gets the new name, as a slug, in the same parent folder.
 func Rename(v *vault.Vault, rel, name string, dry bool) (*Plan, error) {
 	name = strings.TrimSpace(name)
+	if strings.ContainsAny(name, "\n\r") {
+		return nil, errors.New("the new name must be one line")
+	}
 	return run(v, rel, dry, func(j *job) error {
 		slug := vault.Slug(name)
 		if slug == "" {
@@ -308,15 +311,13 @@ func existing(parent, name string) (string, bool) {
 // hidden names, assets folders as a place for notes. how is "move" for what moves and "go" for
 // where it goes.
 func (j *job) check(rel, how string) error {
-	c := j.v.Cfg.Folders
-	for _, f := range []struct{ dir, what string }{{c.Daily, "the journals"}, {c.Agents, "the agent reports"}, {c.Weekly, "the weekly digests"}} {
-		if f.dir == "" || rel != f.dir && !strings.HasPrefix(rel, f.dir+"/") {
-			continue
-		}
+	if dir := j.v.Reserved(rel); dir != "" {
+		c := j.v.Cfg.Folders
+		what := map[string]string{c.Daily: "the journals", c.Agents: "the agent reports", c.Weekly: "the weekly digests"}[dir]
 		if how == "move" {
-			return fmt.Errorf("%s: %s/ holds %s, which stay where their date puts them", rel, f.dir, f.what)
+			return fmt.Errorf("%s: %s/ holds %s, which stay where their date puts them", rel, dir, what)
 		}
-		return fmt.Errorf("%s: %s/ holds only %s: pick another folder", rel, f.dir, f.what)
+		return fmt.Errorf("%s: %s/ holds only %s: pick another folder", rel, dir, what)
 	}
 	for _, part := range strings.Split(rel, "/") {
 		if strings.HasPrefix(part, ".") {
@@ -560,17 +561,9 @@ func retitle(note []byte, old, title string) []byte {
 		head = strings.Join(lines, "")
 	}
 	lines := strings.SplitAfter(string(body), "\n")
-	fence := ""
+	var fence mdparse.Fence
 	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if fence != "" {
-			if strings.HasPrefix(t, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = t[:3]
+		if fence.Code(l) {
 			continue
 		}
 		h, ok := strings.CutPrefix(strings.TrimRight(l, "\r\n"), "# ")

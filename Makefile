@@ -71,8 +71,10 @@ mac-run: mac-build
 # so the Keychain, which holds the phone's key, has the entitlement it asks for.
 IOS := app/ios
 GOMOBILE ?= $(shell command -v gomobile || echo $(HOME)/go/bin/gomobile)
+# the released version the App Store shows: 0.9.10
+IOS_VERSION ?= $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null))
 IOS_SIM ?= platform=iOS Simulator,name=iPhone 17
-IOS_XCODEBUILD = cd $(IOS) && xcodebuild -project Nt.xcodeproj -scheme Nt -configuration Debug -derivedDataPath build/DerivedData
+IOS_XCODEBUILD = cd $(IOS) && xcodebuild -project Nt.xcodeproj -scheme Nt -configuration Debug -derivedDataPath build/DerivedData $(if $(IOS_VERSION),MARKETING_VERSION=$(IOS_VERSION))
 # The App Store Connect API key in app/ios/Local.xcconfig (NT_ASC_KEY_ID, NT_ASC_ISSUER_ID) signs in
 # for signing and uploads in place of Xcode's account; without one, Xcode's account is used.
 ios_conf = $(shell sed -n 's/^$(1)[[:space:]]*=[[:space:]]*//p' $(IOS)/Local.xcconfig 2>/dev/null)
@@ -131,9 +133,10 @@ ios-device: ios-project
 # uploaded (ExportOptions.plist; Xcode raises the build number when the one in project.yml is
 # taken). The app's record for nl.w4j.nt.ios must exist in App Store Connect.
 ios-testflight: ios-core ios-project
+	@[ -n "$(IOS_VERSION)" ] || { echo "ios-testflight: no release tag here: git fetch --tags" >&2; exit 1; }
 	@echo "ios-testflight: archiving and uploading $(IOS) (the key's ids stay out of the log)"
 	@cd $(IOS) && rm -rf build/Nt.xcarchive build/export && \
-	xcodebuild -project Nt.xcodeproj -scheme Nt -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData -archivePath build/Nt.xcarchive -allowProvisioningUpdates $(IOS_ASC_AUTH) archive -quiet && \
+	xcodebuild -project Nt.xcodeproj -scheme Nt -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData -archivePath build/Nt.xcarchive -allowProvisioningUpdates MARKETING_VERSION=$(IOS_VERSION) $(IOS_ASC_AUTH) archive -quiet && \
 	xcodebuild -exportArchive -archivePath build/Nt.xcarchive -exportOptionsPlist ExportOptions.plist -exportPath build/export -allowProvisioningUpdates $(IOS_ASC_AUTH)
 
 # nt for Mac for a release, V=0.5.1: signed with the Developer ID, notarized, stapled, and the

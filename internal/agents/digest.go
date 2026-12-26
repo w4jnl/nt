@@ -89,13 +89,13 @@ func DigestText(v *vault.Vault, day time.Time, lines []Line) []byte {
 // Digest writes the day's README.md from its reports, under the repository lock and only when
 // the bytes change; a day without reports loses it. It reports whether the file changed.
 func Digest(v *vault.Vault, day time.Time) (bool, error) {
-	lines := Day(v, day)
 	rel := v.AgentsRel(day) + "/README.md"
 	unlock, err := v.Lock()
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
+	lines := Day(v, day) // under the lock: a report written after it is read is newer than the digest
 	old, err := os.ReadFile(v.Abs(rel))
 	if len(lines) == 0 {
 		if err != nil {

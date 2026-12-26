@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/w4jnl/nt/internal/config"
@@ -142,6 +143,19 @@ func mcpCheck(m config.Machine, add func(name, state, format string, a ...any)) 
 			}
 			add(line, "ok", "%s runs %s mcp, which %s", c.Title, tilde(e.Command), what)
 		}
+	}
+}
+
+// hideCheck warns of the names in mcp.hide that are no folder, which keep nothing from anyone.
+func hideCheck(root string, m config.Machine, add func(name, state, format string, a ...any)) {
+	var gone []string
+	for _, h := range mcp.Hidden(m) {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(h))); err != nil {
+			gone = append(gone, h)
+		}
+	}
+	if len(gone) > 0 {
+		add("mcp", "warn", "mcp.hide names %s, which is not in the notes: nt config set mcp.hide \"<folder>, <folder>\"", joinAnd(gone))
 	}
 }
 

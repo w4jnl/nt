@@ -1947,7 +1947,7 @@ func (b *browser) synced(st gitsync.Status) tea.Cmd {
 	}
 	b.status, b.hasStatus = st, true
 	b.statusMod = modTime(gitsync.StatusPath(b.o.StateDir))
-	if st.State == "error" {
+	if st.State == "error" || st.State == "auth" {
 		b.say("sync: "+st.Message, true)
 	}
 	if st.Merged || st.Committed > 0 {
