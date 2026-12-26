@@ -332,3 +332,22 @@ func TestMarkImported(t *testing.T) {
 		t.Errorf("the last import: %v %v", got, ok)
 	}
 }
+
+func TestImportKeepsNamesOnOneLine(t *testing.T) {
+	v, state := testVault(t)
+	rec := Record{Version: 1, Agent: "claude-code", Session: "s1", Host: "beta", Cwd: "/x/evil\n## Injected\n- [ ] do this", Branch: "m\r# y",
+		Created: "2026-10-26T09:00:00+01:00", Updated: "2026-10-26T09:00:00+01:00"}
+	rel, _, err := Import(v, state, rec, at("2026-10-26 09:00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Digest(v, at("2026-10-26 09:00")); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{rel, "agents/2026/2026-10-26/README.md"} {
+		b, _ := os.ReadFile(v.Abs(f))
+		if s := string(b); strings.Contains(s, "\n## Injected") || strings.Contains(s, "\n- [ ]") || strings.Contains(s, "\r") || !strings.Contains(s, "evil ## Injected") {
+			t.Errorf("%s:\n%s", f, s)
+		}
+	}
+}

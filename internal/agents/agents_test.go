@@ -242,3 +242,131 @@ func TestRemoveHooks(t *testing.T) {
 		t.Error("removing a file that is gone changed something")
 	}
 }
+
+// TestWriteKeepsTheAgentsText: what the agent wrote is all there, in its section, after imports
+// have rewritten the report, whatever headings and code it holds; and the next account replaces it.
+func TestWriteKeepsTheAgentsText(t *testing.T) {
+	for _, tc := range []struct{ name, in, done, decisions, open string }{
+		{"a heading in code", "## Done\n- help:\n```make\n## build: compile\nbuild:\n```\n- more\n## Open\n- x",
+			"- help:\n```make\n## build: compile\nbuild:\n```\n- more", "", "- x"},
+		{"headings of the agent's own", "## Decisions\n## Detail\nfirst\n## Open\n# Detail\nsecond\n#### Deep\n## Log\nmine",
+			"", "### Detail\nfirst", "### Detail\nsecond\n#### Deep\n### Log\nmine"},
+		{"a section twice", "## Done\na\n## Open\nb\n## Done\nc", "a\n\nc", "", "b"},
+		{"a code block left open", "## Done\n```sh\nls\n## Decisions\nd", "```sh\nls\n```", "d", ""},
+		{"a nested fence", "## Done\n````md\n```\n## Open\n```\n````", "````md\n```\n## Open\n```\n````", "", ""},
+	} {
+		v, state := testVault(t)
+		cwd := t.TempDir()
+		rec := Record{Version: 1, Agent: "claude-code", Session: "s1", Cwd: cwd, Created: stamp(at("2026-10-26 09:00")),
+			Updated: stamp(at("2026-10-26 09:10")), Turns: 1, Log: []Turn{{Started: stamp(at("2026-10-26 09:01")), Ended: stamp(at("2026-10-26 09:05")), Text: "Built it."}}}
+		rel, _, err := Import(v, state, rec, at("2026-10-26 09:10"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Write(v, state, Selector{Session: "s1"}, tc.in, "", "", at("2026-10-26 09:20")); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, _, err := Import(v, state, rec, at("2026-10-26 09:30")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := read(t, v, rel)
+		if r.Section("Done") != tc.done || r.Section("Decisions") != tc.decisions || r.Section("Open") != tc.open || len(r.extra) != 0 {
+			t.Errorf("%s:\n%s", tc.name, r.Bytes())
+		}
+		if strings.Count(string(r.Bytes()), "Built it.") != 1 {
+			t.Errorf("%s: the Log:\n%s", tc.name, r.Bytes())
+		}
+	}
+}
+
+func TestReportKeepsFrontmatterAsWritten(t *testing.T) {
+	front := "# mine\ntype: agent-report\nproject: p\nstatus: done\ntags:\n  - a\n  - b\nreviewed: yes\nlinks:\n- x: 1\n\n- y\n"
+	r := ParseReport([]byte("---\n" + front + "---\n\n# p\n\n## Notes\n\none\n\n## Notes\n\ntwo\n"))
+	r.Set("project", "p") // the same value
+	out := string(r.Bytes())
+	if !strings.HasPrefix(out, "---\n"+front+"---\n") {
+		t.Errorf("frontmatter:\n%s", out)
+	}
+	if !strings.Contains(out, "## Notes\n\none\n\ntwo\n") || strings.Count(out, "## Notes") != 1 {
+		t.Errorf("a heading that was there twice:\n%s", out)
+	}
+	r.Set("reviewed", "no")
+	if out := string(r.Bytes()); !strings.Contains(out, "reviewed: \"no\"\n") || !strings.Contains(out, "tags:\n  - a\n  - b\n") {
+		t.Errorf("after a change:\n%s", out)
+	}
+}
+
+// TestFindWithoutASession: the report of the session at work here, and never a guess between two.
+func TestFindWithoutASession(t *testing.T) {
+	type session struct{ id, host, cwd, updated, ended string }
+	const now = "2026-10-26 12:00"
+	for _, tc := range []struct {
+		name     string
+		sessions []session
+		want     string // the session's id, or what the error says
+	}{
+		{"no folder in the report", []session{{"a", "", "", "11:00", ""}}, "no report"},
+		{"another machine's", []session{{"a", "beta", "/x/p", "11:00", ""}}, "no report"},
+		{"the nearest folder", []session{{"up", "", "/x", "11:30", ""}, {"here", "", "/x/p", "11:00", ""}}, "here"},
+		{"at work before ended", []session{{"up", "", "/x", "10:00", ""}, {"here", "", "/x/p", "11:00", "11:00"}}, "up"},
+		{"the latest of the ended", []session{{"a", "", "/x/p", "10:00", "10:00"}, {"b", "", "/x/p", "11:00", "11:00"}}, "b"},
+		{"two at work", []session{{"a", "", "/x/p", "10:00", ""}, {"b", "", "/x/p", "11:00", ""}}, "2 sessions are at work in /x/p: name yours with --session, one of b, a"},
+		{"one that died yesterday", []session{{"a", "", "/x/p", "yesterday", ""}, {"b", "", "/x/p", "11:00", ""}}, "b"},
+	} {
+		v, state := testVault(t)
+		rels := map[string]string{}
+		for _, s := range tc.sessions {
+			when := at("2026-10-25 11:00")
+			if s.updated != "yesterday" {
+				when = at("2026-10-26 " + s.updated)
+			}
+			rec := Record{Version: 1, Agent: "claude-code", Session: s.id, Host: s.host, Cwd: s.cwd, Created: stamp(when), Updated: stamp(when)}
+			if s.ended != "" {
+				rec.Ended = stamp(at("2026-10-26 " + s.ended))
+			}
+			rel, _, err := Import(v, state, rec, at(now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rels[s.id] = rel
+		}
+		rel, _, err := find(v, state, Selector{Cwd: "/x/p"}, at(now))
+		if err != nil {
+			if !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+			}
+		} else if rel != rels[tc.want] {
+			t.Errorf("%s: %s, want %q", tc.name, rel, tc.want)
+		}
+	}
+}
+
+// TestDigestReadsUnderTheLock: a report written while the digest waits for the lock is in it.
+func TestDigestReadsUnderTheLock(t *testing.T) {
+	v, state := testVault(t)
+	rel, err := Write(v, state, Selector{Agent: "claude-code", Session: "s1", Cwd: t.TempDir()}, "", "", "", at("2026-10-26 09:00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := v.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() { _, err := Digest(v, at("2026-10-26 12:00")); done <- err }()
+	time.Sleep(100 * time.Millisecond) // time to read the reports, were they read before the lock
+	r := read(t, v, rel)
+	r.Set("status", "done")
+	if err := vault.WriteFile(v.Abs(rel), r.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(v.Abs("agents/2026/2026-10-26/README.md")); !strings.Contains(string(b), "✓ done") {
+		t.Errorf("the digest missed the change:\n%s", b)
+	}
+}

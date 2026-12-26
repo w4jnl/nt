@@ -7,10 +7,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/w4jnl/nt/internal/mdparse"
 	"github.com/w4jnl/nt/internal/vault"
 )
 
@@ -102,16 +104,16 @@ func start(v *vault.Vault, stateDir, agent, session, cwd string, now time.Time) 
 	rel := reportPath(v, v.Day(now), v.Host, agent, project, session)
 	r := newReport()
 	branch, head := gitState(cwd)
-	for _, f := range []field{{"type", "agent-report"}, {"schema", "1"}, {"date", v.Day(now).Format("2006-01-02")},
+	for _, f := range [][2]string{{"type", "agent-report"}, {"schema", "1"}, {"date", v.Day(now).Format("2006-01-02")},
 		{"created", stamp(now)}, {"updated", stamp(now)}, {"agent", agent}, {"host", v.Host}, {"session", session},
 		{"project", project}, {"cwd", cwd}, {"git_branch", branch}, {"git_head", head}, {"status", "in-progress"}} {
-		r.Set(f.key, f.value)
+		r.Set(f[0], f[1])
 	}
 	where := cwd
 	if branch != "" {
 		where += " (" + branch + ")"
 	}
-	r.SetSection("Log", "- "+now.Format("15:04")+" started in "+where)
+	r.SetSection("Log", line(now.Format("15:04")+" started in "+where))
 	if err := vault.WriteFile(v.Abs(rel), r.Bytes()); err != nil {
 		return "", err
 	}
@@ -163,8 +165,8 @@ func orWord(s, word string) string {
 	return s
 }
 
-// Selector picks the report nt agent write fills: by session id, else the latest report whose
-// session started in Cwd or a folder above it, preferring one still running.
+// Selector picks the report nt agent write fills: by session id, else the one of the session at
+// work in Cwd, else of one that was. A session in a folder above Cwd counts, the nearest first.
 type Selector struct {
 	Agent, Session, Cwd string
 }
@@ -174,14 +176,21 @@ var ErrNoReport = errors.New("no report for this session")
 
 // Find is the repository path of the report sel picks.
 func Find(v *vault.Vault, stateDir string, sel Selector) (string, error) {
-	rel, _, err := find(v, stateDir, sel)
+	rel, _, err := find(v, stateDir, sel, v.Now())
 	return rel, err
 }
 
-// find is Find, with the map file that names the report.
-func find(v *vault.Vault, stateDir string, sel Selector) (rel, file string, err error) {
+// find is Find, with the map file that names the report. Without a session id, two sessions of
+// this machine at work in one folder today are an error that names them: nothing says which one
+// is writing.
+func find(v *vault.Vault, stateDir string, sel Selector, now time.Time) (rel, file string, err error) {
 	files, _ := filepath.Glob(filepath.Join(stateDir, "sessions", "*"))
-	best, bestFile, bestRunning, bestAt := "", "", false, ""
+	type report struct {
+		rel, file, session, cwd string
+		running                 bool
+		at                      time.Time
+	}
+	var found []report
 	for _, f := range files {
 		agent, session, ok := strings.Cut(filepath.Base(f), "--")
 		if !ok || sel.Session != "" && session != sel.Session || sel.Agent != "" && sel.Session != "" && agent != sel.Agent {
@@ -196,18 +205,39 @@ func find(v *vault.Vault, stateDir string, sel Selector) (rel, file string, err 
 			continue
 		}
 		r := ParseReport(rb)
-		if cwd := r.Get("cwd"); sel.Session == "" && cwd != sel.Cwd && !strings.HasPrefix(sel.Cwd, strings.TrimSuffix(cwd, "/")+"/") {
+		cwd := strings.TrimSuffix(r.Get("cwd"), "/")
+		if sel.Session == "" && (r.Get("cwd") == "" || orWord(r.Get("host"), v.Host) != v.Host || cwd != sel.Cwd && !strings.HasPrefix(sel.Cwd, cwd+"/")) {
 			continue
 		}
-		running, at := r.Get("ended") == "", r.Get("updated")
-		if best == "" || running && !bestRunning || running == bestRunning && at > bestAt {
-			best, bestFile, bestRunning, bestAt = rel, f, running, at
-		}
+		found = append(found, report{rel, f, r.Get("session"), cwd, r.Get("ended") == "", parseTime(r.Get("updated"), time.Time{})})
 	}
-	if best == "" {
+	if len(found) == 0 {
 		return "", "", ErrNoReport
 	}
-	return best, bestFile, nil
+	sort.SliceStable(found, func(i, j int) bool {
+		a, b := found[i], found[j]
+		switch {
+		case a.running != b.running:
+			return a.running
+		case sel.Session == "" && len(a.cwd) != len(b.cwd):
+			return len(a.cwd) > len(b.cwd)
+		}
+		return a.at.After(b.at)
+	})
+	best := found[0]
+	if sel.Session == "" && best.running {
+		var ids []string
+		for _, r := range found {
+			// one not heard of today has most likely died without its end
+			if r.running && r.cwd == best.cwd && !v.Day(r.at.In(now.Location())).Before(v.Day(now)) {
+				ids = append(ids, r.session)
+			}
+		}
+		if len(ids) > 1 {
+			return "", "", fmt.Errorf("%d sessions are at work in %s: name yours with --session, one of %s", len(ids), best.cwd, strings.Join(ids, ", "))
+		}
+	}
+	return best.rel, best.file, nil
 }
 
 // Write puts the agent's own account into a report: the Done, Decisions and Open sections of
@@ -218,7 +248,7 @@ func Write(v *vault.Vault, stateDir string, sel Selector, text, status, summary 
 	if status != "" && !valid(status) {
 		return "", fmt.Errorf("status is one of %s, not %q", strings.Join(Statuses, ", "), status)
 	}
-	rel, file, err := find(v, stateDir, sel)
+	rel, file, err := find(v, stateDir, sel, now)
 	if errors.Is(err, ErrNoReport) {
 		agent, session := orWord(sel.Agent, "agent"), sel.Session
 		if session == "" {
@@ -274,28 +304,39 @@ func valid(status string) bool {
 }
 
 // splitSections reads the agent's sections from markdown: the text under ## Done, ## Decisions
-// and ## Open (any heading level, any case); text before the first of them is Done.
+// and ## Open (any heading level, any case); text before the first of them is Done. Other # and
+// ## headings become ###, since a ## heading starts a section of the report, and a code block
+// left open is closed, so it does not take the sections after it. Headings in code are code.
 func splitSections(text string) map[string]string {
 	out := map[string]string{}
 	name := "" // before the first heading
 	var cur []string
 	flush := func() {
-		t := strings.Trim(strings.Join(cur, "\n"), "\n")
-		switch {
-		case name != "":
-			out[name] = t
-		case t != "":
-			out["Done"] = t
+		var fence mdparse.Fence
+		for _, l := range cur {
+			fence.Code(l)
+		}
+		if end := fence.Close(); end != "" {
+			cur = append(cur, end)
+		}
+		if t := strings.Join(cur, "\n"); name != "" || strings.Trim(t, "\n") != "" {
+			to := orWord(name, "Done")
+			out[to] = joinText(out[to], t)
 		}
 		cur = nil
 	}
-	for _, l := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		if h := strings.TrimLeft(l, "#"); h != l && strings.HasPrefix(h, " ") {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	code := mdparse.Code(lines)
+	for i, l := range lines {
+		if h := strings.TrimLeft(l, "#"); h != l && strings.HasPrefix(h, " ") && !code[i] {
 			switch w := strings.ToLower(strings.TrimSpace(h)); w {
 			case "done", "decisions", "open":
 				flush()
 				name = strings.ToUpper(w[:1]) + w[1:]
 				continue
+			}
+			if len(l)-len(h) < 3 {
+				l = "###" + h
 			}
 		}
 		cur = append(cur, l)
