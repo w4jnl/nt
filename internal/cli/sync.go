@@ -78,6 +78,8 @@ func syncState(s string) theme.State {
 		return theme.Unpushed
 	case "offline":
 		return theme.Offline
+	case "busy": // another nt sync is at it: nothing is wrong
+		return theme.Syncing
 	default:
 		return theme.Conflict
 	}
@@ -113,7 +115,7 @@ func statusLine(st gitsync.Status, pal theme.Palette) string {
 	if len(parts) == 0 {
 		return head
 	}
-	return head + sty.Muted.Render(" · "+strings.Join(parts, " · "))
+	return head + sty.Muted.Render(" · "+clean(strings.Join(parts, " · ")))
 }
 
 func plural(n int, what string) string {

@@ -27,7 +27,7 @@ const Tagline = "plain markdown notes, synced by git"
 
 const usageText = `nt — plain markdown notes, synced by git
 
-usage: nt <command>; commands that print data take --json
+usage: nt <command>; commands that print data take --json; nt <command> -h explains one
 
 notes
   (none) [folder]      the browser: today, the todos, the calendar, the weekly digest and the agents,
@@ -63,6 +63,7 @@ todos
                        [--after <todo>]: at the end of the paragraph that todo is in
   todo done <todo>     check it; undo, start (in progress), stop, rm, and due <todo> <when> too.
                        <todo>: words or path:line
+  todo on|off <note>   the note's task lines are todos, or a checklist again
 
 agents
   agent import            flok's record of a session (JSON on stdin) into its report [--probe]
@@ -81,6 +82,7 @@ repository
                        [--mcp=<names>: of claude, copilot, claude-code, codex, gemini, cursor;
                         --mcp=all: those on this machine]
   mcp                  nt as an MCP server on stdin and stdout, for the Claude app and other AI tools [--read-only]
+  import obsidian <vault>  bring an Obsidian vault over once [--dry-run]
   doctor               check the repository, git, the sync timer and the tools nt uses
   config               every setting, its value and what it does; config set <key> <value>,
                        config get <key>, config edit [--repo] (the whole file in $EDITOR)
@@ -91,12 +93,14 @@ other
   version                 print the version
 `
 
-func usage() { fmt.Fprint(os.Stderr, usageText) }
-
 // Main runs the CLI and returns the exit code.
 func Main(args []string) int {
 	if len(args) == 0 {
 		return runBrowser("")
+	}
+	if c := helpAsked(args); c != nil {
+		fmt.Print(commandHelp(*c))
+		return 0
 	}
 	switch args[0] {
 	case "t", "today":
@@ -171,7 +175,7 @@ func Main(args []string) int {
 		}
 		return 0
 	case "help", "-h", "--help":
-		usage()
+		fmt.Print(usageText)
 		return 0
 	}
 	// Not a command: a file is shown, a folder of the notes browsed. No command has a . or a / in
@@ -189,7 +193,7 @@ func Main(args []string) int {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "nt: %q is not a command, a file or a folder of the notes\n\n", args[0])
-	usage()
+	fmt.Fprint(os.Stderr, usageText)
 	return 2
 }
 

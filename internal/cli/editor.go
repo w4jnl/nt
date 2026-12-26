@@ -6,10 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/w4jnl/nt/internal/config"
 	"github.com/w4jnl/nt/internal/nvim"
-	"github.com/w4jnl/nt/internal/ops"
-	"github.com/w4jnl/nt/internal/vault"
 )
 
 // nt _editor repo|hold|kick|day|index|save: what an editor needs from nt (internal/nvim, the
@@ -24,11 +21,7 @@ import (
 //	save   <note> [--base <sha256>] [--keep] writes the note's text from its input (editorSave).
 func runEditorHelper(args []string) int {
 	if len(args) > 1 && args[0] == "save" {
-		v, _, err := openVault()
-		if err != nil {
-			return fail(err)
-		}
-		return editorSave(v, args[1:], os.Stdin)
+		return editorSave(args, os.Stdin)
 	}
 	if len(args) != 1 {
 		return fail(errors.New("_editor: use repo, hold, kick, day, index or save"))
@@ -52,7 +45,7 @@ func runEditorHelper(args []string) int {
 	case "day":
 		fmt.Println(v.Day(v.Now()).Format("2006-01-02"))
 	case "index":
-		return printJSON(ops.IndexOf(v, config.StateDir(), nil))
+		return answer("_editor", args, nil)
 	case "save":
 		return fail(errors.New("_editor save: name the note: nt _editor save <note> [--base <sha256>] [--keep]"))
 	default:
@@ -61,33 +54,16 @@ func runEditorHelper(args []string) int {
 	return 0
 }
 
-// editorSave writes a note an editor changed: its text, read from in, through ops.Save, which
-// says what is done when another writer changed it since; with --outside a markdown file
+// editorSave writes a note an editor changed: its text, read from in, through ops.EditorSave,
+// which says what is done when another writer changed it since; with --outside a markdown file
 // anywhere (ops.SaveFile). It prints {"saved", "sha", "text" when
 // not saved, "copy" when one was made}.
-func editorSave(v *vault.Vault, args []string, in io.Reader) int {
-	args, keep := takeBool(args, "--keep")
-	args, outside := takeBool(args, "--outside")
-	args, base, _, err := takeValue(args, "--base")
-	if err != nil {
-		return fail(fmt.Errorf("_editor save: %w", err))
-	}
-	pos, err := positional("_editor save", args)
-	if err != nil {
-		return fail(err)
-	}
-	if len(pos) != 1 {
-		return fail(errors.New("_editor save: name one note"))
-	}
+func editorSave(args []string, in io.Reader) int {
 	text, err := io.ReadAll(in)
 	if err != nil {
 		return fail(fmt.Errorf("_editor save: %w", err))
 	}
-	saved, err := ops.EditorSave(v, pos[0], text, base, keep, outside)
-	if err != nil {
-		return fail(err)
-	}
-	return printJSON(saved)
+	return answer("_editor", args, text)
 }
 
 // installNvim writes nt's nvim plugin, or removes it.

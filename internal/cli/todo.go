@@ -3,13 +3,12 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/w4jnl/nt/internal/config"
 	"github.com/w4jnl/nt/internal/ops"
@@ -35,8 +34,15 @@ func runTodo(args []string) int {
 // nt todo on|off <note>: the note's task lines are todos, or a checklist, by `todos:` in its
 // frontmatter (docs/format.md §12).
 func runTodoSet(on bool, args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	pos, err := positional("todo", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		kind := "off"
+		if on {
+			kind = "on"
+		}
+		return answer("todo", append([]string{kind}, args...), nil)
+	}
+	pos, err := positional("todo", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -51,9 +57,6 @@ func runTodoSet(on bool, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if asJSON {
-		return printJSON(st)
-	}
 	word := "off"
 	if on {
 		word = "on"
@@ -65,10 +68,13 @@ func runTodoSet(on bool, args []string) int {
 // nt todo [folder] [--done|--all]: the open todos in every note, or in the notes under folder,
 // overdue first; the done ones, latest first; or all of them.
 func runTodoList(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	args, done := takeBool(args, "--done")
-	args, all := takeBool(args, "--all")
-	pos, err := positional("todo", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("todo", args, nil)
+	}
+	rest, done := takeBool(rest, "--done")
+	rest, all := takeBool(rest, "--all")
+	pos, err := positional("todo", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -87,13 +93,6 @@ func runTodoList(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if asJSON {
-		list := ops.TodoList{Todos: []ops.Todo{}}
-		for _, it := range show {
-			list.Todos = append(list.Todos, ops.TodoOf(v, it))
-		}
-		return printJSON(list)
-	}
 	st := cliStyles(m)
 	if len(show) == 0 {
 		switch {
@@ -110,7 +109,7 @@ func runTodoList(args []string) int {
 	textW, whenW := 0, 0
 	for _, it := range show {
 		word, _ := it.Word(today)
-		textW, whenW = max(textW, min(56, lipgloss.Width(it.Text))), max(whenW, lipgloss.Width(word))
+		textW, whenW = max(textW, min(56, lipgloss.Width(clean(it.Text)))), max(whenW, lipgloss.Width(word))
 	}
 	// the open ones that are due or in progress first; the rest under their list and section,
 	// with a gap where the file has a blank line between two of them
@@ -122,7 +121,7 @@ func runTodoList(args []string) int {
 			if i > 0 {
 				lipgloss.Println()
 			}
-			lipgloss.Println(st.Muted.Render(it.Group("")))
+			lipgloss.Println(st.Muted.Render(clean(it.Group(""))))
 		case grouped && prev.Para != it.Para:
 			lipgloss.Println()
 		case !grouped && prev != nil:
@@ -141,10 +140,7 @@ func runTodoList(args []string) int {
 // where it is. The text and the when are padded to textW and whenW columns.
 func todoRow(m config.Machine, it todo.Item, today time.Time, textW, whenW int) string {
 	st, pal := cliStyles(m), cliPalette(m)
-	text := it.Text
-	if lipgloss.Width(text) > textW {
-		text = string([]rune(text)[:max(0, textW-1)]) + "…"
-	}
+	text := ansi.Truncate(clean(it.Text), textW, "…")
 	mark := todoMark(it, st, pal)
 	word, late := it.Word(today)
 	when := st.Muted
@@ -155,7 +151,7 @@ func todoRow(m config.Machine, it todo.Item, today time.Time, textW, whenW int) 
 	if whenW > 0 {
 		row += when.Render(word) + strings.Repeat(" ", whenW-lipgloss.Width(word)) + "  "
 	}
-	return row + st.Faint.Render(it.Path+":"+strconv.Itoa(it.Line))
+	return row + st.Faint.Render(clean(it.Path)+":"+strconv.Itoa(it.Line))
 }
 
 // todoMark is a todo's glyph: ○ open in ink-muted, ◐ in progress in its state's colour, ✓ done.
@@ -172,6 +168,7 @@ func todoMark(it todo.Item, st theme.Styles, pal theme.Palette) string {
 // nt todo add "text" [--due when] [--in folder]: a new todo at the end of Inbox in todo.md, the
 // root's or folder's. The text can come on stdin.
 func runTodoAdd(args []string) int {
+	given := args
 	args, asJSON := takeBool(args, "--json")
 	args, due, _, err := takeValue(args, "--due")
 	if err != nil {
@@ -194,12 +191,15 @@ func runTodoAdd(args []string) int {
 		return fail(err)
 	}
 	text := strings.Join(words, " ")
-	if text == "" && !stdinIsTerminal() {
-		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+	if text == "" {
+		b, err := piped(64 << 10)
 		if err != nil {
 			return fail(err)
 		}
 		text = string(b)
+	}
+	if asJSON {
+		return answer("todo", append([]string{"add"}, given...), []byte(text))
 	}
 	v, m, err := openVault()
 	if err != nil {
@@ -208,9 +208,6 @@ func runTodoAdd(args []string) int {
 	it, err := ops.AddTodo(v, folder, section, after, text, due)
 	if err != nil {
 		return fail(err)
-	}
-	if asJSON {
-		return printJSON(ops.TodoOf(v, it))
 	}
 	st := cliStyles(m)
 	lipgloss.Println(st.Muted.Render("added ") + oneRow(m, it, v.Day(v.Now())))
@@ -221,8 +218,11 @@ func runTodoAdd(args []string) int {
 // progress or open again, delete a todo or set its due date. match is path:line as nt todo
 // prints it, or words from the todo's text.
 func runTodoChange(kind string, args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	words, err := positional("todo "+kind, args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("todo", append([]string{kind}, args...), nil)
+	}
+	words, err := positional("todo "+kind, rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -241,12 +241,6 @@ func runTodoChange(kind string, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if asJSON {
-		out := ops.TodoOf(v, it)
-		deleted := kind == "rm"
-		out.Deleted = &deleted
-		return printJSON(out)
-	}
 	verb := map[string]string{"done": "done", "undo": "open again", "start": "in progress", "stop": "open", "due": "due", "rm": "deleted"}[kind]
 	st := cliStyles(m)
 	lipgloss.Println(st.Muted.Render(verb+" ") + oneRow(m, it, v.Day(v.Now())))
@@ -256,5 +250,5 @@ func runTodoChange(kind string, args []string) int {
 // oneRow is a todo on its own line, as add, done, undo, due and rm print it.
 func oneRow(m config.Machine, it todo.Item, today time.Time) string {
 	word, _ := it.Word(today)
-	return todoRow(m, it, today, lipgloss.Width(it.Text), lipgloss.Width(word))
+	return todoRow(m, it, today, lipgloss.Width(clean(it.Text)), lipgloss.Width(word))
 }
