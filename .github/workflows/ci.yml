@@ -36,6 +36,34 @@ jobs:
       - name: scripts/install.sh installs the latest release
         run: PREFIX="$RUNNER_TEMP/nt" sh scripts/install.sh && "$RUNNER_TEMP/nt/bin/nt" version
 
+  # the end-to-end suites: the browser, the shells and nvim in isolated tmux servers
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      LANG: ${{ matrix.os == 'macos-latest' && 'en_US.UTF-8' || 'C.UTF-8' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux neovim ripgrep fzf
+      - name: tools (Linux)
+        if: runner.os == 'Linux'
+        # nvim from Homebrew, which the runner has: the plugin needs 0.10, apt can be older
+        run: |
+          sudo apt-get update && sudo apt-get install -y tmux zsh ripgrep fzf
+          /home/linuxbrew/.linuxbrew/bin/brew install neovim
+          echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - run: make e2e
+
   # the Mac app's editor page: its live preview without a screen, and its colours against
   # tokens.json (the app itself builds with make mac-test on a Mac with Xcode 26)
   editor:
