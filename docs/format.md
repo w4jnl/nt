@@ -33,7 +33,9 @@ Rules are marked **must** or **should**. A client that cannot follow a must rule
   <folder>/…/assets/              attachments for the notes in that folder
 ```
 
-- `daily/`, `agents/` and `weekly/` are reserved. Their names can be changed in `.nt/config.toml`.
+- `daily/`, `agents/` and `weekly/` are reserved. Their names can be changed in `.nt/config.toml`,
+  each to a folder of its own inside the repository, with no name that starts with a dot.
+  Clients refuse a config that says otherwise.
 - Any other folder is the person's. Folders can nest to any depth.
 - Names that start with `.` are ignored by clients, except `.nt/`, `.gitattributes` and `.gitignore`.
 - A folder that holds no note yet holds an empty `.gitkeep`, so git keeps it. Clients leave it in
@@ -74,7 +76,7 @@ An empty result is no slug. A slug never contains `--`.
 
 ### Markdown
 
-Notes use CommonMark plus the GitHub extensions: tables, task lists, strikethrough, autolinks and footnotes. Code blocks are fenced and name their language.
+Notes use CommonMark plus the GitHub extensions: tables, task lists, strikethrough, autolinks and footnotes. Code blocks are fenced and name their language. A block ends at a line that holds only the character that opened it, at least as many times; a shorter fence, or one that names a language, is code. Links, headings and todos in code are code to every client.
 
 ### Links
 
@@ -127,7 +129,7 @@ Frontmatter is optional. It is YAML between two `---` lines at the very top of t
 | `type` | string | `note` (the default), `daily`, `agent-report`, `digest` or `weekly` |
 | `todos` | `true` | The note's task lines are todos (§12); without it only a `todo.md`'s are |
 
-- Clients must keep keys they don't know, in their order, when they rewrite frontmatter.
+- Clients must keep keys they don't know, in their order, when they rewrite frontmatter, with their lines as they are: a list or a text over several lines, and comments.
 - **Title** is found in this order: the `title` key, then the first `#` heading, then the file stem.
 - **Tags** also come from inline `#tag` words in the body, outside code. A tag starts with a letter and may contain letters, digits, `-`, `_` and `/`.
 
@@ -486,7 +488,12 @@ todos: true
   client may add a todo after another one: at the end of that todo's paragraph, with its indent. The agents folder and hidden folders have no todo list. The rest of the file is the
   person's: other sections, order, notes between items.
 - **Changing a todo** rewrites its one line, and only when the line is still as the client read
-  it.
+  it. A list a client reads can be old by the time it changes a todo from it, and the line
+  numbers with it, so nt names a todo `path:line@hash`: `hash` is the first 6 hex digits of the
+  SHA-256 of the line as it is in the file, without its line break. The name is the todo at that
+  line when the hash fits, else the only todo in the note whose line has that hash; otherwise it
+  changed, and nothing is written. The hash is never in the file. `path:line` alone is what is
+  there now, for a person who types it.
 - **Merging:** `todo.md merge=union`, which matches a `todo.md` in any folder, keeps todos added
   on two devices without a conflict, as it does for journals. In the rare case that one device changes the last todo while the other adds
   one right after it, both versions of the changed todo are kept, and the person deletes one.
