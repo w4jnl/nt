@@ -14,6 +14,7 @@ import (
 
 	"github.com/w4jnl/nt/internal/config"
 	"github.com/w4jnl/nt/internal/ops"
+	"github.com/w4jnl/nt/internal/render"
 	"github.com/w4jnl/nt/internal/theme"
 	"github.com/w4jnl/nt/internal/vault"
 )
@@ -39,6 +40,31 @@ func printJSON(v any) int {
 	_, _ = os.Stdout.Write(b)
 	return 0
 }
+
+// answer runs cmd with --json as the apps' runner answers it, and prints that, so the Mac app,
+// which runs nt, and the phone, which has only the runner, read one answer. What fails exits 2,
+// as every nt command does; the runner tells the phone 1 for what it could not do and 2 for a
+// command line it does not take.
+func answer(cmd string, args []string, stdin []byte) int {
+	out, code, err := ops.Runner{}.Run(append([]string{cmd}, args...), stdin)
+	if err != nil {
+		return fail(err)
+	}
+	_, _ = os.Stdout.Write(out)
+	return code
+}
+
+// piped is what is on stdin, up to max bytes, for a command given no text; nothing from a
+// person's terminal.
+func piped(max int64) ([]byte, error) {
+	if stdinIsTerminal() {
+		return nil, nil
+	}
+	return io.ReadAll(io.LimitReader(os.Stdin, max))
+}
+
+// clean is text from a note, or a name from its folder, as it may go to the terminal.
+func clean(s string) string { return render.Clean(s) }
 
 // cliStyles are the theme's styles for command output.
 func cliStyles(m config.Machine) theme.Styles { return cliPalette(m).Styles() }

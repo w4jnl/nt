@@ -10,8 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/w4jnl/nt/internal/vault"
 )
 
 func TestEditorIndex(t *testing.T) {
@@ -113,10 +111,12 @@ func TestEditorSave(t *testing.T) {
 		}
 	}
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
-	v, err := vault.Open(root, "mbp")
-	if err != nil {
+	config := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(config, []byte("host = \"mbp\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("NT_CONFIG", config)
+	t.Setenv("NT_REPO", root)
 
 	type reply struct {
 		Saved bool   `json:"saved"`
@@ -132,7 +132,7 @@ func TestEditorSave(t *testing.T) {
 		}
 		stdout := os.Stdout
 		os.Stdout = w
-		code := editorSave(v, args, strings.NewReader(text))
+		code := editorSave(append([]string{"save"}, args...), strings.NewReader(text))
 		os.Stdout = stdout
 		w.Close()
 		out, _ := io.ReadAll(r)

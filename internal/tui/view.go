@@ -18,6 +18,7 @@ import (
 
 	"github.com/w4jnl/nt/internal/editor"
 	"github.com/w4jnl/nt/internal/mdparse"
+	"github.com/w4jnl/nt/internal/render"
 	"github.com/w4jnl/nt/internal/termimg"
 	"github.com/w4jnl/nt/internal/theme"
 )
@@ -265,9 +266,7 @@ func (m *viewer) hintKey(k tea.KeyPressMsg) tea.Cmd {
 // folder or a URL, opened by the OS.
 func (m *viewer) follow(dest string) tea.Cmd {
 	if mdparse.External(dest) {
-		m.say("opened "+dest, false)
-		openDetached(osOpener(), dest)
-		return nil
+		return m.openOutside(dest, dest)
 	}
 	f, anchor, _ := strings.Cut(dest, "#")
 	anchor = strings.ReplaceAll(anchor, "-", " ")
@@ -298,10 +297,26 @@ func (m *viewer) follow(dest string) tea.Cmd {
 		}
 		return m.p.sendImages()
 	case imageExt[strings.ToLower(path.Ext(f))]:
-		return openImage(m.o.ImageViewer, m.o.Bin, f)
+		return m.openPicture(f)
 	}
-	m.say("opened "+shortPath(f), false)
-	openDetached(osOpener(), f)
+	return m.openOutside(f, shortPath(f))
+}
+
+// openPicture and openOutside are the browser's: they say what does not start.
+func (m *viewer) openPicture(f string) tea.Cmd {
+	cmd, err := openImage(m.o.ImageViewer, m.o.Bin, f)
+	if err != nil {
+		m.say(err.Error()+": set image_viewer to a program that is", true)
+	}
+	return cmd
+}
+
+func (m *viewer) openOutside(target, name string) tea.Cmd {
+	if err := openDetached(opener(), target); err != nil {
+		m.say(err.Error()+": copied "+name, true)
+		return copyText(target)
+	}
+	m.say("opened "+name, false)
 	return nil
 }
 
@@ -404,10 +419,9 @@ func (m *viewer) choose() tea.Cmd {
 			m.p.showLine(it.line)
 		}
 	case "url":
-		m.say("opened "+it.target, false)
-		openDetached(osOpener(), it.target)
+		return m.openOutside(it.target, it.target)
 	case "image":
-		return openImage(m.o.ImageViewer, m.o.Bin, it.target)
+		return m.openPicture(it.target)
 	}
 	return m.p.sendImages()
 }
@@ -496,7 +510,7 @@ func (m *viewer) View() tea.View {
 	v := tea.NewView(m.brandLine() + "\n" + body + "\n" + m.footer())
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion // clicks, the wheel, and motion while a button is held
-	v.WindowTitle = "nt · " + m.p.title
+	v.WindowTitle = "nt · " + render.Clean(m.p.title)
 	return v
 }
 

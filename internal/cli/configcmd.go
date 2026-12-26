@@ -25,8 +25,11 @@ func runConfig(args []string) int {
 			return runConfigEdit(args[1:])
 		}
 	}
-	args, asJSON := takeBool(args, "--json")
-	if pos, err := positional("config", args); err != nil {
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("config", args, nil)
+	}
+	if pos, err := positional("config", rest); err != nil {
 		return fail(err)
 	} else if len(pos) > 0 {
 		return fail(fmt.Errorf("config: %q is not get, set or edit", pos[0]))
@@ -34,13 +37,6 @@ func runConfig(args []string) int {
 	m, r, repoPath, err := ops.LoadBoth()
 	if err != nil {
 		return fail(err)
-	}
-	if asJSON {
-		settings, err := ops.Settings()
-		if err != nil {
-			return fail(err)
-		}
-		return printJSON(ops.SettingList{Settings: settings})
 	}
 	st := cliStyles(m)
 	w := 0

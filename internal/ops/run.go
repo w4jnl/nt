@@ -137,8 +137,10 @@ func (r Runner) run(cmd string, args []string, stdin []byte) ([]byte, int, error
 		if err != nil {
 			return nil, 2, err
 		}
-		if cmd == "mv" && len(pos) != 2 || cmd == "rename" && len(pos) < 2 {
-			return nil, 2, fmt.Errorf("%s: name what moves and where: nt mv <note|folder> <to>, nt rename <note|folder> <new>", cmd)
+		if cmd == "mv" && len(pos) != 2 {
+			return nil, 2, errors.New("mv: use nt mv <note|folder> <to>; a to ending in / is a folder to move it into")
+		} else if cmd == "rename" && len(pos) < 2 {
+			return nil, 2, errors.New(`rename: use nt rename <note> "new title", or nt rename <folder> <new name>`)
 		}
 		v, _, err := Open()
 		if err != nil {
@@ -178,7 +180,7 @@ func (r Runner) run(cmd string, args []string, stdin []byte) ([]byte, int, error
 			return nil, 2, err
 		}
 		if len(pos) != 1 {
-			return nil, 2, errors.New("rm: use nt rm <note|folder>")
+			return nil, 2, errors.New("rm: use nt rm <note|folder>; a folder must be empty")
 		}
 		v, _, err := Open()
 		if err != nil {

@@ -85,7 +85,7 @@ func (b *browser) readMonth(c *calendar) {
 // calTodos reads the todos in the background, for the marks and the day's list.
 func (b *browser) calTodos() tea.Cmd {
 	b.cal.seq++
-	seq, v := b.cal.seq, b.v
+	seq, v := b.cal.seq, b.frozen()
 	return func() tea.Msg { return calTodosMsg{seq: seq, items: todo.Collect(v)} }
 }
 
@@ -184,10 +184,6 @@ func (b *browser) calKey(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		b.calRead()
 		return tea.Batch(b.calShow(), b.calTodos()), true
 	case "esc", "c", "q":
-		if b.help {
-			b.help = false
-			return nil, true
-		}
 		return b.closeCalendar(), true
 	case "s", "?", "a", "n", "/", "ctrl+p", "<", ">", "f", "b", "ctrl+c":
 		return nil, false // the browser's own: sync, help, add, new, search, resize, follow, back, quit

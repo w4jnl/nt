@@ -72,7 +72,7 @@ Decisions taken with the user (2026-10-26):
    There are never conflict markers in the tree.
 5. Push. A non-fast-forward rejection is retried up to 5 times with jitter. A network failure sets `offline` and waits for the next cycle. A refused key, or a host key that is not the known one, sets `auth`: waiting does not help. A fetch or push ends after 5 minutes, as `offline`, so a dead connection does not hold the sync lock.
 
-**Environment.** The launchd/systemd unit sets `GIT_SSH_COMMAND="ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=3"`, `GIT_TERMINAL_PROMPT=0`, and an explicit PATH.
+**Environment.** nt runs git with `GIT_TERMINAL_PROMPT=0` and, unless the person set their own (`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`), `GIT_SSH_COMMAND="ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=3"`. The launchd/systemd unit sets an explicit PATH, and `GIT_TERMINAL_PROMPT=0` too.
 
 **Status** is written to `$XDG_STATE_HOME/nt/status.json`: synced, ↑N ahead, waiting (for the editor to close before merging), conflicts, offline, auth, error. `last_synced` is when the notes last matched the remote; once that is over a day ago, every client says so. The TUI and flok read it. A new conflict also sends an OS notification (`osascript`, or `notify-send` on Linux).
 
@@ -116,14 +116,18 @@ Decisions taken with the user (2026-10-26):
 - **The person's own style** (added 2026-11-25): `style.md` in the root of the notes or in a
   folder (docs/format.md §15) comes before these recommendations. The skill has the agent run
   `nt style <folder>` before it writes; the MCP server puts the root's in its instructions.
-- Every command takes `--json`.
+- Every command that prints data takes `--json`.
 - The notes repo also gets an `AGENTS.md`, written by `nt init` when missing.
 
 **flok** (decided 2026-10-29). flok is the one hook receiver and journals each session; nt stays the one writer of the notes and owns the report's format, the digests and `nt agent write`. The order, so no day lost its reports: nt 0.7.0 (`nt agent import`, its hooks leaving flok's sessions to it), then flok 0.13.0, then `nt uninstall --hooks` on each machine, then an nt without `nt install --hooks`, the hooks' payload parsing, `agent.log` and `NT_NO_REPORT`, which keeps `nt agent start|turn|end` as a no-op and `nt uninstall --hooks` for one more release, so machines upgrade in any order.
 
 ## 4. CLI and TUI (simplicity first)
 
-**CLI.** Every command takes `--json`.
+**CLI.** Every command that prints data takes `--json`. The commands the apps run answer it through `ops.Runner`, the phone's runner, so every client reads one answer; nt's exit codes stay its own: 2 for what fails or is refused, 1 for a search that finds nothing.
+
+`nt help` prints every command on stdout. `nt <command> -h` (or `--help`), right after the command or its subcommand, prints that command's lines and flags; further on it is an argument, so `nt a` never takes a word of the text for it. `--` ends the flags: `nt a -- "- buy milk"`.
+
+Text from a note, a file's name included, goes to the terminal without escape sequences and control characters (`render.Clean`, also for `&#27;` in markdown): what another machine or an agent wrote cannot set the clipboard or the window's title. `--json` keeps it as it is.
 
 | Command | What it does |
 |---|---|
@@ -131,8 +135,8 @@ Decisions taken with the user (2026-10-26):
 | `nt a "text"` / `pbpaste \| nt a` | Append a timestamped line to today |
 | `nt n "title" [folder]` | New dated note in the folder, or in `default_folder` |
 | `nt f` | `rg --files \| fzf --preview 'nt _preview {}'` (nt's own style), then open the pick in `$EDITOR` |
-| `nt s <query>` | Search with `rg` (or nt's own search without it); `'#tag'` words keep to the notes with those tags |
-| `nt ls <folder>` | List notes in a folder |
+| `nt s <query>` | Search with `rg` (or nt's own search without it); `'#tag'` words keep to the notes with those tags. The newest notes first (Order, below) |
+| `nt ls <folder>` | List the folders and notes in a folder, in the browser's order (Order, below), without `assets/` |
 | `nt mv <note\|folder> <to> [--dry-run]` | Move a note or a folder; every link to it and in it is fixed, and the images only it uses go along (Folders, below) |
 | `nt rename <note\|folder> <new>` | A note's new title and the file name that goes with it, its date kept; a folder's new name |
 | `nt mkdir <folder>` | A new folder, with a `.gitkeep` so git keeps it while it is empty |
@@ -175,7 +179,9 @@ Decisions taken with the user (2026-10-26):
 
 **Home.** The root's list starts with the views, a row each with its key at the right: Today (`t`), Todos (`x`, with the open count and the late ones in `warn` with the word), Calendar (`c`), Weekly (`w`), Agents (`A`); then the pinned folders that exist, with their number; then the root's folders and notes. A rule in `line` follows each group and is never selected: `j` `k` and the wheel step over it, a click on it does nothing. Selecting a view shows what it stands for in the note's place, without writing anything: today's journal; the open todos, overdue first, each with its note (a todo list by its path, any other by its title) and its date in words, as many as fit; this month as the calendar draws it, with today's journal, todos and sessions; the newest weekly digest; today's agent digest. Where there is nothing (no journal yet, no digest) it says so, and what enter does. Enter does what the key does; `nt` starts on Today. `h` from a top-level folder comes back to it. Inside a folder the list is the folder's alone, so a long one is not pushed down; the keys work from anywhere. The todo count comes from `todo.Collect`, read in the background with the backlinks.
 
-**Order.** In every folder, the folders first, A to Z, then those named by a date (a year, a month, a day) newest first; then the notes, newest first by name, so dated ones by their date. In the agent reports a day's digest comes first, then its reports by when their session began (`created`), the latest first. `nt ls` lists folders in the same order.
+**Order.** In every folder, the folders first, A to Z, then those named by a date (a year, a month, a day) newest first; then the notes, newest first by name, so dated ones by their date. In the agent reports a day's digest comes first, then its reports by when their session began (`created`), the latest first. `nt ls` and the MCP server's `list` give the same list (`ops.List`).
+
+Anything dated lists the newest first, in every client: a search's notes too, by the last date in their path, then the undated A to Z, the lines of a note in its order. The one exception is inside a digest, which reads as the day did: a project's reports by `created`, the earliest first (docs/format.md §7).
 
 | Key | Action |
 |---|---|
@@ -208,11 +214,15 @@ Decisions taken with the user (2026-10-26):
 | `N` | A new folder in the current one; a name starting with `/` goes from the root |
 | `s` | Sync now |
 | `<` `>` | Narrower / wider list; dragging the divider with the mouse does the same |
+| `?` | Every key, in the note's place (the whole screen on a narrow one). When they do not fit, `j` `k`, space, `g` `G` and the wheel scroll them and the last line says how many more there are; `?`, `q` or esc closes, any other key closes and does what it does |
 
 - `l`, `o` and `i` come from `internal/mdparse`, a line scan that skips code and keeps source line numbers. Glamour has no way to map rendered lines back to the source.
 - Backlinks ("Linked from") come from an in-memory scan (`internal/scan`), with no persisted index. Titles for `ctrl-p` come from the same scan, matched by nt's own subsequence scorer.
 - At the footer's right, where the version goes otherwise (a message still comes first), as the Mac app's bottom right: `changed 2h ago · macbook`, when git's history last saw the note change and the host whose sync committed it (`gitsync.Changes` over `git log --name-only`, read only; `changed` and `by` in `nt _editor index`). Under a minute it is "just now", up to two days minutes or hours ago, then the date as todos say theirs; a commit nt did not make names no host; a note never synced shows nothing. The time is the sync's, not the save's: a note written since the last sync keeps its earlier line until sync commits it. No frontmatter stamp: one `updated` line changed on two devices would make every edit a conflict copy, and the journals' lines carry their own times.
 - The browser polls once a second instead of using fsnotify: the note on screen, the folder and `status.json`. It catches edits, merges from sync and agents' writes alike, without a dependency.
+- A search lists at most 500 lines, and its title says so when there are more. Enter before the lines are there searches at once and opens the first when it comes.
+- Below 69 columns one pane shows: the list, or whatever has the keys. A screen that shrinks keeps the one with the keys.
+- A link or a file goes to the OS's opener (`open`, `xdg-open`). Where that does not start, as on a server, the footer says so and the link is copied.
 - While a picker is open the preview follows its highlighted row; Escape gives it back to the list.
 - A search's words stay marked in the note, in `on-accent` on `accent`, in every note shown after
   it, as vim keeps its last search; Escape in the note takes the marks off. To search one note,

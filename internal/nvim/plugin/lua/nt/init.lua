@@ -199,12 +199,13 @@ function M.setup(opts)
       attach(ev.buf)
     end,
   })
-  vim.api.nvim_create_autocmd("BufModifiedSet", {
+  -- nvim 0.13 has OptionSet for it, which older ones do not fire while typing
+  local old = vim.fn.exists("##BufModifiedSet") == 1
+  vim.api.nvim_create_autocmd(old and "BufModifiedSet" or "OptionSet", {
     group = g,
-    callback = function(ev)
-      if vim.b[ev.buf].nt_note then
-        update_hold()
-      end
+    pattern = old and "*" or "modified",
+    callback = function()
+      update_hold()
     end,
   })
   vim.api.nvim_create_autocmd("BufWritePost", {

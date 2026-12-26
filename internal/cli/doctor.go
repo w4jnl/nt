@@ -103,14 +103,14 @@ func runDoctor(args []string) int {
 	for _, c := range checks {
 		s := map[string]theme.State{"ok": theme.Done, "warn": theme.Blocked, "fail": theme.Failed}[c.State]
 		mark := lipgloss.NewStyle().Foreground(pal.Color(s)).Render(fmt.Sprintf("%s %-4s", theme.Glyph(s, 0), c.State))
-		lipgloss.Println(mark + "  " + st.Text.Render(fmt.Sprintf("%-12s", c.Check)) + st.Muted.Render(c.Detail))
+		lipgloss.Println(mark + "  " + st.Text.Render(fmt.Sprintf("%-12s", c.Check)) + st.Muted.Render(clean(c.Detail)))
 		const shown = 10
 		for i, item := range c.Items {
 			if i == shown {
 				lipgloss.Println(strings.Repeat(" ", 20) + st.Faint.Render(fmt.Sprintf("… and %d more: nt doctor --json lists them all", len(c.Items)-shown)))
 				break
 			}
-			lipgloss.Println(strings.Repeat(" ", 20) + st.Faint.Render(item))
+			lipgloss.Println(strings.Repeat(" ", 20) + st.Faint.Render(clean(item)))
 		}
 	}
 	if failed {

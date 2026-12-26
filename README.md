@@ -198,7 +198,7 @@ Every command that prints data takes `--json`.
 | `nt paste <note>` | save the clipboard's image (or `--from` an image file) beside the note and print its markdown line |
 | `nt style [folder]` | your own rules for writing and drawing, which agents read before they write: `style.md` in the root and in the folders on the way |
 | `nt history <note>` | when the note changed and from which machine, newest first, from git's history; the browser shows the last one at the footer's right, the apps under the note |
-| `nt todo [folder]` | the open todos, overdue first; `add`, `done`, `undo`, `due`, `rm` change them; `on`/`off <note>` make a note's task lines todos, or a checklist |
+| `nt todo [folder]` | the open todos, overdue first; `add`, `done`, `undo`, `start`, `stop`, `due`, `rm` change them; `on`/`off <note>` make a note's task lines todos, or a checklist |
 | `nt mv`, `nt rename`, `nt mkdir`, `nt rm` | move and rename notes and folders with their links, make a folder, delete a note or an empty folder |
 | `nt week [date\|last]` | compile a week's digest now; `--summarize` has this machine's tool write its summary first |
 | `nt config` | every setting, its value and what it does; `nt config set summary.model haiku`, `get`, `edit` |
@@ -294,8 +294,6 @@ What that means in practice:
   says how it changes. Read the release notes before `brew upgrade`.
 - Bug reports with a reproduction are welcome; support is best effort.
 
-nt is at 0.8.1 (2026-10-30): New Todo in nt for Mac's menus, every agent session's report
-written from flok's record, one report per session and day.
 [`CHANGELOG.md`](CHANGELOG.md) lists what changed in every release, newest first; the same text
 is on each GitHub release.
 

@@ -12,3 +12,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # the Mac app's editor page
+  - package-ecosystem: npm
+    directory: /app/macos/editor
+    schedule:
+      interval: weekly
+    groups:
+      editor:
+        patterns: ["*"]

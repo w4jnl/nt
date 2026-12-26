@@ -15,9 +15,12 @@ import (
 // nt mv <note|folder> <to> [--dry-run] [--json]: move a note or a folder; the links to it and in
 // it keep working (docs/format.md §13).
 func runMv(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	args, dry := takeBool(args, "--dry-run")
-	pos, err := positional("mv", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("mv", args, nil)
+	}
+	rest, dry := takeBool(rest, "--dry-run")
+	pos, err := positional("mv", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -32,15 +35,18 @@ func runMv(args []string) int {
 	if err != nil {
 		return fail(fmt.Errorf("mv: %w", err))
 	}
-	return printPlan(m, p, asJSON)
+	return printPlan(m, p)
 }
 
 // nt rename <note|folder> <title|name> [--dry-run] [--json]: a note's new title, with the file
 // name that goes with it; a folder's new name.
 func runRename(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	args, dry := takeBool(args, "--dry-run")
-	pos, err := positional("rename", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("rename", args, nil)
+	}
+	rest, dry := takeBool(rest, "--dry-run")
+	pos, err := positional("rename", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -55,13 +61,16 @@ func runRename(args []string) int {
 	if err != nil {
 		return fail(fmt.Errorf("rename: %w", err))
 	}
-	return printPlan(m, p, asJSON)
+	return printPlan(m, p)
 }
 
 // nt mkdir <folder> [--json]: a new folder, which git keeps while it is empty.
 func runMkdir(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	pos, err := positional("mkdir", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("mkdir", args, nil)
+	}
+	pos, err := positional("mkdir", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -76,10 +85,7 @@ func runMkdir(args []string) int {
 	if err != nil {
 		return fail(fmt.Errorf("mkdir: %w", err))
 	}
-	if asJSON {
-		return printJSON(map[string]any{"path": v.Abs(rel), "rel": rel})
-	}
-	fmt.Println(rel + "/")
+	fmt.Println(clean(rel) + "/")
 	return 0
 }
 
@@ -87,9 +93,12 @@ func runMkdir(args []string) int {
 // and its line in the journal of its day, or an empty folder, as the browser's D does; sync
 // commits it and git keeps the files.
 func runRm(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	args, dry := takeBool(args, "--dry-run")
-	pos, err := positional("rm", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("rm", args, nil)
+	}
+	rest, dry := takeBool(rest, "--dry-run")
+	pos, err := positional("rm", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -103,9 +112,6 @@ func runRm(args []string) int {
 	r, err := ops.Remove(v, ops.Source(v, pos[0]), dry)
 	if err != nil {
 		return fail(fmt.Errorf("rm: %w", err))
-	}
-	if asJSON {
-		return printJSON(r)
 	}
 	what := r.Rel
 	if r.Folder {
@@ -122,18 +128,15 @@ func runRm(args []string) int {
 	if r.Links > 0 {
 		line += "; " + plural(r.Links, "note") + " link to it"
 	}
-	fmt.Println(line)
+	fmt.Println(clean(line))
 	return 0
 }
 
 // printPlan says what a move or a rename did, or would do: the files that moved and the notes
 // whose links changed.
-func printPlan(m config.Machine, p *move.Plan, asJSON bool) int {
-	if asJSON {
-		return printJSON(p)
-	}
+func printPlan(m config.Machine, p *move.Plan) int {
 	st := cliStyles(m)
-	from, to := p.From, p.To
+	from, to := clean(p.From), clean(p.To)
 	if p.Folder {
 		from, to = from+"/", to+"/"
 	}
@@ -157,13 +160,13 @@ func printPlan(m config.Machine, p *move.Plan, asJSON bool) int {
 	lipgloss.Println(line)
 	if !p.Folder {
 		for _, s := range p.Files[min(1, len(p.Files)):] {
-			lipgloss.Println(st.Muted.Render("  with ") + st.Text.Render(s.From) + st.Muted.Render(" → ") + st.Text.Render(s.To))
+			lipgloss.Println(st.Muted.Render("  with ") + st.Text.Render(clean(s.From)) + st.Muted.Render(" → ") + st.Text.Render(clean(s.To)))
 		}
 	}
 	if len(p.Links) > 0 {
 		var notes []string
 		for _, e := range p.Links {
-			notes = append(notes, e.Path)
+			notes = append(notes, clean(e.Path))
 		}
 		lipgloss.Println(st.Muted.Render("  links fixed in ") + st.Faint.Render(strings.Join(notes, ", ")))
 	}

@@ -703,7 +703,7 @@ final class Workspace {
         await editor?.save() // the note on screen may hold the todo
         var printed: Data?
         do {
-            let out = try await nt.run(["todo"] + args + ["--json"])
+            let out = try await nt.run(["todo", args[0], "--json"] + args.dropFirst()) // before a --, which ends the flags
             if out.status == 0 { printed = out.stdout } else { say(NTError.message(out.stderr)) }
             #if !os(macOS)
             if printed != nil { await wrote() }

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,8 +10,10 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/w4jnl/nt/internal/config"
+	"github.com/w4jnl/nt/internal/ops"
 	"github.com/w4jnl/nt/internal/render"
 	"github.com/w4jnl/nt/internal/search"
 )
@@ -20,8 +21,11 @@ import (
 // nt s <query>: search the notes with rg (smart case, markdown files); '#tag' words keep to the
 // notes with those tags. Exits 1 when nothing matches, as rg and grep do.
 func runSearch(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	words, err := positional("s", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("s", args, nil)
+	}
+	words, err := positional("s", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -32,19 +36,9 @@ func runSearch(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	matches, err := search.Search(context.Background(), v.Root, strings.Join(words, " "))
+	matches, err := ops.Search(v, strings.Join(words, " "))
 	if err != nil {
-		return fail(fmt.Errorf("s: %w", err))
-	}
-	if asJSON {
-		if matches == nil {
-			matches = []search.Match{}
-		}
-		code := printJSON(matches)
-		if code == 0 && len(matches) == 0 {
-			return 1
-		}
-		return code
+		return fail(err)
 	}
 	if len(matches) == 0 {
 		fmt.Fprintln(os.Stderr, "nt: no notes match", strconvQuote(strings.Join(words, " ")))
@@ -57,7 +51,7 @@ func runSearch(args []string) int {
 			if prev != "" {
 				lipgloss.Println()
 			}
-			lipgloss.Println(st.Key.Render(mt.Path))
+			lipgloss.Println(st.Key.Render(clean(mt.Path)))
 			prev = mt.Path
 		}
 		lipgloss.Println(st.Muted.Render(fmt.Sprintf("%5d  ", mt.Line)) + highlight(mt, st.Text, st.Name))
@@ -76,24 +70,16 @@ func highlight(mt search.Match, text, hit lipgloss.Style) string {
 		if sp[0] < at || sp[1] > len(line) {
 			continue
 		}
-		b.WriteString(text.Render(line[at:sp[0]]))
-		b.WriteString(hit.Render(line[sp[0]:sp[1]]))
+		b.WriteString(text.Render(clean(line[at:sp[0]])))
+		b.WriteString(hit.Render(clean(line[sp[0]:sp[1]])))
 		at = sp[1]
 	}
-	b.WriteString(text.Render(line[at:]))
+	b.WriteString(text.Render(clean(line[at:])))
 	out := b.String()
 	if lipgloss.Width(out) > 200 {
-		out = text.Render(truncate(line, 200))
+		out = text.Render(ansi.Truncate(clean(line), 200, "…"))
 	}
 	return out
-}
-
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
 }
 
 // nt f: pick a note with fzf, newest first, previewed in nt's style; open it in the editor.

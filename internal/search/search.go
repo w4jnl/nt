@@ -5,7 +5,6 @@
 package search
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -37,8 +36,15 @@ var ErrNoRg = errors.New("ripgrep (rg) is not installed: brew install ripgrep")
 // Search searches the repository at root for query: with rg when it is there, else in Go.
 // #tag words in query keep to the notes that have every one of those tags (docs/format.md §4;
 // #work takes in work/q3). With no other words that is one line per note, the line that tags
-// it, newest first; with words, the lines that have them in those notes.
+// it; with words, the lines that have them in those notes. The newest notes come first, by the
+// date in their path, then the undated A to Z; a note's lines in its order.
 func Search(ctx context.Context, root, query string) ([]Match, error) {
+	res, err := find(ctx, root, query)
+	newestFirst(res)
+	return res, err
+}
+
+func find(ctx context.Context, root, query string) ([]Match, error) {
 	tags, words := Split(query)
 	if len(tags) == 0 {
 		words = query
@@ -80,8 +86,7 @@ func Split(query string) (tags []string, words string) {
 }
 
 // Tagged finds the notes under root that have every tag in tags, or one under it: one Match per
-// note, the first line that gives it one of them, with the tag marked; newest first by the date
-// in the note's path (a journal's, a dated note's, a report's day), then the undated A to Z.
+// note, the first line that gives it one of them, with the tag marked.
 func Tagged(ctx context.Context, root string, tags []string) ([]Match, error) {
 	var res []Match
 	err := walk(ctx, root, func(rel string, b []byte) {
@@ -113,17 +118,35 @@ func Tagged(ctx context.Context, root string, tags []string) ([]Match, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(res, func(i, j int) bool {
-		a, b := dated.FindAllString(res[i].Path, -1), dated.FindAllString(res[j].Path, -1)
-		switch {
-		case (len(a) > 0) != (len(b) > 0):
-			return len(a) > 0
-		case len(a) > 0 && a[len(a)-1] != b[len(b)-1]:
-			return a[len(a)-1] > b[len(b)-1]
-		}
-		return res[i].Path < res[j].Path
-	})
 	return res, nil
+}
+
+// newestFirst orders matches by the last date in their path (a journal's, a dated note's, a
+// report's day), the latest first, then the undated A to Z; those of one note by line.
+func newestFirst(res []Match) {
+	day := func(p string) string {
+		all := dated.FindAllString(p, -1)
+		if len(all) == 0 {
+			return ""
+		}
+		return all[len(all)-1]
+	}
+	days := map[string]string{}
+	for _, m := range res {
+		if _, ok := days[m.Path]; !ok {
+			days[m.Path] = day(m.Path)
+		}
+	}
+	sort.SliceStable(res, func(i, j int) bool {
+		a, b := res[i], res[j]
+		switch da, db := days[a.Path], days[b.Path]; {
+		case da != db:
+			return da > db
+		case a.Path != b.Path:
+			return a.Path < b.Path
+		}
+		return a.Line < b.Line
+	})
 }
 
 var dated = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
@@ -239,13 +262,11 @@ func rg(ctx context.Context, root, query string, paths []string) ([]Match, error
 	return Parse(out), nil
 }
 
-// Parse reads rg --json output: one object per line; the "match" ones carry a path, a line and
-// the byte spans that matched.
+// Parse reads rg --json output: one object per line, however long; the "match" ones carry a
+// path, a line and the byte spans that matched.
 func Parse(out []byte) []Match {
 	var res []Match
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
+	for line := range bytes.Lines(out) {
 		var ev struct {
 			Type string `json:"type"`
 			Data struct {
@@ -258,7 +279,7 @@ func Parse(out []byte) []Match {
 				} `json:"submatches"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "match" {
+		if json.Unmarshal(line, &ev) != nil || ev.Type != "match" {
 			continue
 		}
 		m := Match{Path: strings.TrimPrefix(ev.Data.Path.Text, "./"), Line: ev.Data.LineNumber, Text: strings.TrimRight(ev.Data.Lines.Text, "\r\n")}

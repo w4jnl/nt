@@ -39,7 +39,7 @@ func runImport(args []string) int {
 	}
 	moved := func(list []importer.Moved) {
 		for _, mv := range list {
-			lipgloss.Println(st.Muted.Render("  "+mv.From+" → ") + st.Text.Render(mv.To))
+			lipgloss.Println(st.Muted.Render("  "+clean(mv.From)+" → ") + st.Text.Render(clean(mv.To)))
 		}
 	}
 	verb := "imported"
@@ -56,11 +56,11 @@ func runImport(args []string) int {
 	moved(rep.Assets)
 	section("left behind", len(rep.Skipped))
 	for _, s := range rep.Skipped {
-		lipgloss.Println(st.Muted.Render("  " + s.Path + ": " + s.Reason))
+		lipgloss.Println(st.Muted.Render(clean("  " + s.Path + ": " + s.Reason)))
 	}
 	section("links not resolved, left as written", len(rep.Unresolved))
 	for _, u := range rep.Unresolved {
-		lipgloss.Println(st.Muted.Render("  "+u.Note+": ") + st.Text.Render(u.Text))
+		lipgloss.Println(st.Muted.Render("  "+clean(u.Note)+": ") + st.Text.Render(clean(u.Text)))
 	}
 	if !dry {
 		lipgloss.Println()

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/w4jnl/nt/internal/ops"
 )
 
@@ -114,6 +116,8 @@ func runMain(t *testing.T, args []string, stdin string) (string, int) {
 	errR, errW, _ := os.Pipe()
 	oldIn, oldOut, oldErr := os.Stdin, os.Stdout, os.Stderr
 	os.Stdin, os.Stdout, os.Stderr = inR, outW, errW
+	printer := *lipgloss.Writer // it holds the stdout nt started with
+	lipgloss.Writer.Forward = outW
 	go func() { _, _ = io.WriteString(inW, stdin); inW.Close() }()
 	done := make(chan [2]string)
 	go func() {
@@ -125,6 +129,7 @@ func runMain(t *testing.T, args []string, stdin string) (string, int) {
 	outW.Close()
 	errW.Close()
 	os.Stdin, os.Stdout, os.Stderr = oldIn, oldOut, oldErr
+	*lipgloss.Writer = printer
 	got := <-done
 	if code != 0 && got[0] == "" {
 		return got[1], code

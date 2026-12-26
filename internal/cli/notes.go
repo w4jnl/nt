@@ -2,19 +2,16 @@ package cli
 
 import (
 	"errors"
-	"io"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 
 	"github.com/w4jnl/nt/internal/editor"
 	"github.com/w4jnl/nt/internal/ops"
-	"github.com/w4jnl/nt/internal/render"
-	"github.com/w4jnl/nt/internal/vault"
 )
 
 // runEditor is the editor hand-off, a variable so tests can replace it.
@@ -23,8 +20,11 @@ var runEditor = func(path string, line int) error { return editor.Command(path, 
 // nt t: open today's journal, creating it first. With --json, or when stdout is not a
 // terminal, print where it is instead.
 func runToday(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	if _, err := positional("t", args); err != nil {
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("t", args, nil)
+	}
+	if _, err := positional("t", rest); err != nil {
 		return fail(err)
 	}
 	v, m, err := openVault()
@@ -36,9 +36,6 @@ func runToday(args []string) int {
 		return fail(err)
 	}
 	abs := j.Path
-	if asJSON {
-		return printJSON(j)
-	}
 	if !isTerminal(os.Stdout) {
 		lipgloss.Println(abs)
 		return 0
@@ -48,18 +45,21 @@ func runToday(args []string) int {
 
 // nt a "text": add a timestamped line to today's journal; the text can come on stdin.
 func runAppend(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	words, err := positional("a", args)
+	rest, asJSON := takeBool(args, "--json")
+	words, err := positional("a", rest)
 	if err != nil {
 		return fail(err)
 	}
 	text := strings.Join(words, " ")
-	if text == "" && !stdinIsTerminal() {
-		b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	if text == "" {
+		b, err := piped(1 << 20)
 		if err != nil {
 			return fail(err)
 		}
 		text = string(b)
+	}
+	if asJSON {
+		return answer("a", args, []byte(text))
 	}
 	v, m, err := openVault()
 	if err != nil {
@@ -69,19 +69,19 @@ func runAppend(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if asJSON {
-		return printJSON(l)
-	}
 	st := cliStyles(m)
-	lipgloss.Println(st.Muted.Render(l.Rel+": ") + st.Text.Render(strings.SplitN(l.Line, "\n", 2)[0]))
+	lipgloss.Println(st.Muted.Render(l.Rel+": ") + st.Text.Render(clean(strings.SplitN(l.Line, "\n", 2)[0])))
 	return 0
 }
 
 // nt n "title" [folder]: a dated note in folder (the default folder when none), linked from
 // today's journal, opened in the editor when a person is at the terminal.
 func runNew(args []string) int {
-	args, asJSON := takeBool(args, "--json")
-	pos, err := positional("n", args)
+	rest, asJSON := takeBool(args, "--json")
+	if asJSON {
+		return answer("n", args, nil)
+	}
+	pos, err := positional("n", rest)
 	if err != nil {
 		return fail(err)
 	}
@@ -104,9 +104,6 @@ func runNew(args []string) int {
 		return fail(err)
 	}
 	abs := n.Path
-	if asJSON {
-		return printJSON(n)
-	}
 	if !isTerminal(os.Stdout) {
 		lipgloss.Println(abs)
 		return 0
@@ -132,33 +129,24 @@ func runList(args []string) int {
 	if len(pos) == 1 {
 		folder = strings.Trim(path.Clean("/"+filepath.ToSlash(pos[0])), "/")
 	}
-	entries, err := os.ReadDir(v.Abs(folder))
+	folders, rels, err := ops.List(v, folder)
 	if err != nil {
-		return fail(err)
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("%s: no such folder; nt ls lists the top ones", folder)
+		}
+		return fail(fmt.Errorf("ls: %w", err))
 	}
 	type note struct {
 		Path  string `json:"path"`
 		Title string `json:"title"`
 	}
-	var folders []string
-	var notes []note
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		rel := path.Join(folder, name)
-		switch {
-		case e.IsDir():
-			folders = append(folders, rel+"/")
-		case strings.HasSuffix(name, ".md"):
-			notes = append(notes, note{Path: rel, Title: titleOfFile(v.Abs(rel))})
-		}
+	for i := range folders {
+		folders[i] += "/"
 	}
-	sort.Slice(folders, func(i, j int) bool {
-		return vault.FolderBefore(path.Base(folders[i]), path.Base(folders[j]))
-	})
-	sort.Slice(notes, func(i, j int) bool { return notes[i].Path > notes[j].Path })
+	var notes []note
+	for _, rel := range rels {
+		notes = append(notes, note{Path: rel, Title: ops.TitleOf(v.Abs(rel))})
+	}
 	if asJSON {
 		if folders == nil {
 			folders = []string{}
@@ -170,29 +158,17 @@ func runList(args []string) int {
 	}
 	st := cliStyles(m)
 	for _, f := range folders {
-		lipgloss.Println(st.Key.Render(f))
+		lipgloss.Println(st.Key.Render(clean(f)))
 	}
 	width := 0
 	for _, n := range notes {
-		width = max(width, len(path.Base(n.Path)))
+		width = max(width, lipgloss.Width(clean(path.Base(n.Path))))
 	}
 	for _, n := range notes {
-		base := path.Base(n.Path)
-		lipgloss.Println(st.Text.Render(base) + strings.Repeat(" ", width-len(base)+2) + st.Muted.Render(n.Title))
+		base := clean(path.Base(n.Path))
+		lipgloss.Println(st.Text.Render(base) + strings.Repeat(" ", width-lipgloss.Width(base)+2) + st.Muted.Render(clean(n.Title)))
 	}
 	return 0
-}
-
-// titleOfFile reads a note's title: frontmatter title, first "# " heading, file stem.
-func titleOfFile(p string) string {
-	f, err := os.Open(p)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	head := make([]byte, 4096)
-	n, _ := io.ReadFull(f, head)
-	return render.Title(head[:n], p)
 }
 
 // sectionEnd is the 1-based line of the last non-blank line of "## name" (the heading itself
