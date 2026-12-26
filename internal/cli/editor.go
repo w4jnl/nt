@@ -64,7 +64,7 @@ func runEditorHelper(args []string) int {
 // editorSave writes a note an editor changed: its text, read from in, through ops.Save, which
 // says what is done when another writer changed it since; with --outside a markdown file
 // anywhere (ops.SaveFile). It prints {"saved", "sha", "text" when
-// not saved, "copy" when one was made}.
+// not saved, "copy" when one was made, "gone" when the note is not there any more}.
 func editorSave(v *vault.Vault, args []string, in io.Reader) int {
 	args, keep := takeBool(args, "--keep")
 	args, outside := takeBool(args, "--outside")

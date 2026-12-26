@@ -83,6 +83,9 @@ func TestAppsReadOneJSON(t *testing.T) {
 		{args: func(side) []string { return []string{"mkdir", "--json", "projects"} }},
 		{args: func(side) []string { return []string{"rename", "--json", "work/net.md", "Network plan"} }},
 		{args: func(side) []string { return []string{"mv", "--json", "homelab/2026-10-21-nas.md", "projects/"} }},
+		{args: func(side) []string {
+			return []string{"_editor", "save", "homelab/2026-10-21-nas.md", "--base", "the sha it had"}
+		}, stdin: "# NAS\n"},
 		{args: func(side) []string { return []string{"rm", "--dry-run", "--json", "projects/2026-10-21-nas.md"} }},
 		{args: func(side) []string { return []string{"rm", "--json", "projects/2026-10-21-nas.md"} }},
 		{args: func(side) []string { return []string{"rm", "--json", "work"} }},

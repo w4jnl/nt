@@ -123,6 +123,7 @@ func TestEditorSave(t *testing.T) {
 		SHA   string `json:"sha"`
 		Text  string `json:"text"`
 		Copy  string `json:"copy"`
+		Gone  bool   `json:"gone"`
 	}
 	save := func(text string, args ...string) (int, reply) {
 		t.Helper()
@@ -171,13 +172,22 @@ func TestEditorSave(t *testing.T) {
 		t.Fatalf("the conflict copy holds %q", b)
 	}
 
-	// The same text as on disk is no conflict, and a note that is gone is written again.
+	// The same text as on disk is no conflict.
 	if code, got = save("mine\n", note, "--base", sum("old")); code != 0 || !got.Saved || got.Copy != "" {
 		t.Fatalf("the text on disk with another base: %d %+v", code, got)
 	}
+	// A note renamed or deleted since the editor read it is not brought back, unless --keep says
+	// so; without a base there is nothing to compare, so the note is made.
 	os.Remove(note)
-	if code, got = save("back\n", note, "--base", sum("mine\n")); code != 0 || !got.Saved || read() != "back\n" {
+	if code, got = save("back\n", note, "--base", sum("mine\n")); code != 0 || got.Saved || !got.Gone || read() != "" {
 		t.Fatalf("a note that is gone: %d %+v, file %q", code, got, read())
+	}
+	if code, got = save("back\n", note, "--base", sum("mine\n"), "--keep"); code != 0 || !got.Saved || got.Gone || read() != "back\n" {
+		t.Fatalf("a note that is gone, --keep: %d %+v, file %q", code, got, read())
+	}
+	os.Remove(note)
+	if code, got = save("new\n", note); code != 0 || !got.Saved || read() != "new\n" {
+		t.Fatalf("a new note: %d %+v, file %q", code, got, read())
 	}
 
 	for _, bad := range []string{"homelab/assets/x.png", ".nt/templates/note.md", ".git/config.md", filepath.Join(t.TempDir(), "out.md")} {
