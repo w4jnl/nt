@@ -9,10 +9,11 @@ extension Workspace {
         let listener = dictation
         if listener.busy { return await listener.stop() }
         listener.lines = false
+        listener.interrupted = { [weak self] why in self?.fail(why) }
         listener.words = { [weak self] w in self?.editor?.dictate(w) }
         listener.changed = { [weak self] w in self?.editor?.hearing(w) }
         await listener.start(Language.remembered)
-        if case .failed(let why) = listener.state { say(why) }
+        if case .failed(let why) = listener.state { fail(why) }
     }
 
     /// dictate in language: the mic's menu chose it, and it is remembered. Listening goes on in it.

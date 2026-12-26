@@ -141,7 +141,7 @@ struct PhotoPicking: ViewModifier {
                 self.item = nil
                 Task {
                     guard let data = try? await item.loadTransferable(type: Data.self) else {
-                        ws.say("That photo could not be read")
+                        ws.fail("That photo could not be read")
                         return
                     }
                     await add(data)
@@ -155,7 +155,7 @@ struct PhotoPicking: ViewModifier {
 
     private func add(_ data: Data) async {
         guard let editor = ws.editor, let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) else {
-            ws.say("That photo could not be read")
+            ws.fail("That photo could not be read")
             return
         }
         await editor.paste(name: "photo.jpg", mime: "image/jpeg", data: jpeg, at: await editor.cursor())

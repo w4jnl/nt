@@ -21,7 +21,7 @@ struct CaptureSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 TextField(capture.mode == .today ? "Add to today" : "New todo", text: $capture.text, axis: .vertical)
-                    .font(.system(size: 19))
+                    .font(Brand.text(19))
                     .lineLimit(2...6)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -46,7 +46,7 @@ struct CaptureSheet: View {
                     Spacer()
                     Button(action: talkInstead) {
                         Image(systemName: "mic")
-                            .font(.system(size: 19, weight: .medium))
+                            .font(Brand.text(19, .medium))
                             .foregroundStyle(Brand.surface)
                             .frame(width: 44, height: 44)
                             .background(Brand.accent, in: Circle())
@@ -68,7 +68,7 @@ struct CaptureSheet: View {
                                 .lineLimit(1)
                                 .truncationMode(.head)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 12))
+                                .font(Brand.text(12))
                         }
                         .foregroundStyle(Brand.muted)
                         .frame(minHeight: 44)
@@ -77,7 +77,7 @@ struct CaptureSheet: View {
                     .accessibilityLabel("The todo goes to \(TodoPlace(folder: capture.folder, section: capture.section).name)")
                 }
                 if capture.problem.isEmpty {
-                    Text("\(capture.target) · due:fri in the text sets a todo's date")
+                    Text(capture.mode == .todo ? "\(capture.target) · due:fri in the text sets its date" : capture.target)
                         .font(Brand.mono(11))
                         .foregroundStyle(Brand.muted)
                 } else {

@@ -1,7 +1,8 @@
 // TalkSheet is "Talk a note" (docs/design.md §9, Voice): it listens until stopped, and each pause
 // adds what was said as a line to today's journal, under Log, as nt a does. The switch says what
-// language is spoken; only the words are kept, never the sound. Done adds the last words, Cancel
-// drops them; the lines added stay.
+// language is spoken; only the words are kept, never the sound. Done adds the last words, and the
+// lines that failed again, and stays open while one is not in; Cancel drops them; the lines added
+// stay.
 import SwiftUI
 
 struct TalkSheet: View {
@@ -73,8 +74,7 @@ struct TalkSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
                         Task {
-                            await talk.finish()
-                            dismiss()
+                            if await talk.finish() { dismiss() }
                         }
                     }
                     .fontWeight(.semibold)
@@ -96,20 +96,20 @@ struct TalkSheet: View {
         }
     }
 
-    /// added is the lines this talk put in today's journal, the last few.
+    /// added is the lines this talk put in today's journal, the last few, and those that failed.
     private var added: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Added to today")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Brand.muted)
-            ForEach(talk.added.suffix(4)) { line in
+            ForEach(talk.shown) { line in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(line.time)
                         .font(Brand.mono(12))
                         .foregroundStyle(Brand.muted)
-                        .frame(width: 44, alignment: .leading)
-                    Text(line.text)
-                        .font(.system(size: 15))
+                        .frame(minWidth: 44, alignment: .leading)
+                    Text(line.failed ? "◆ not added: \(line.text)" : line.text)
+                        .font(Brand.text(15))
                         .foregroundStyle(line.failed ? Brand.alert : Brand.ink)
                         .lineLimit(2)
                 }
@@ -141,7 +141,7 @@ struct TalkSheet: View {
                     .foregroundStyle(Brand.alert)
             }
             Text("\(Text(listener.heard.settled))\(Text(listener.heard.settled.isEmpty || listener.heard.volatile.isEmpty ? "" : " "))\(Text(listener.heard.volatile).foregroundStyle(Brand.faint))")
-                .font(.system(size: 24, weight: .medium))
+                .font(Brand.text(24, .medium))
                 .lineSpacing(8)
                 .foregroundStyle(Brand.ink)
         }
@@ -171,7 +171,7 @@ struct TalkSheet: View {
                 case .preparing:
                     ProgressView()
                 default:
-                    Image(systemName: "mic.fill").font(.system(size: 26)).foregroundStyle(Brand.accent)
+                    Image(systemName: "mic.fill").font(Brand.text(26)).foregroundStyle(Brand.accent)
                 }
             }
             .frame(width: 72, height: 72)
@@ -220,45 +220,59 @@ final class Talk {
     private(set) var problem = ""
 
     @ObservationIgnored private unowned let ws: Workspace
-    @ObservationIgnored private let lines: AsyncStream<String>.Continuation
     @ObservationIgnored private var writing: Task<Void, Never>?
 
     init(workspace: Workspace) {
         ws = workspace
-        let (stream, lines) = AsyncStream.makeStream(of: String.self)
-        self.lines = lines
         listener.lines = true
-        listener.words = { lines.yield($0) }
-        writing = Task { [weak self] in
-            for await line in stream { await self?.add(line) }
+        listener.words = { [weak self] line in
+            let before = self?.writing
+            self?.writing = Task {
+                await before?.value
+                await self?.add(line)
+            }
         }
     }
 
-    /// finish stops listening, adds the last words, and waits until every line is in.
-    func finish() async {
+    /// shown are the last lines added, and every line that is not in.
+    var shown: [Line] {
+        added.enumerated().filter { $0.element.failed || $0.offset >= added.count - 4 }.map(\.element)
+    }
+
+    /// finish stops listening, adds the last words, tries the lines that failed again, and says
+    /// whether every line is in.
+    func finish() async -> Bool {
+        let failed = added.filter(\.failed).map(\.id)
         await listener.stop()
-        lines.finish()
         await writing?.value
+        for id in failed { await write(id) }
+        return !added.contains(where: \.failed)
     }
 
     /// cancel stops listening and drops the words not added yet.
     func cancel() async {
         await listener.cancel()
-        lines.finish()
         await writing?.value
     }
 
     private func add(_ line: String) async {
-        guard let nt = ws.nt else { return }
+        let l = Line(time: Capture.clock(.now), text: line)
+        added.append(l)
+        await write(l.id)
+    }
+
+    /// write puts a line in today's journal through nt a.
+    private func write(_ id: UUID) async {
+        guard let nt = ws.nt, let i = added.firstIndex(where: { $0.id == id }) else { return }
         struct Made: Decodable { let rel: String }
         do {
-            _ = try await nt.json(Made.self, ["a", "--json", "--", line])
-            added.append(Line(time: Capture.clock(.now), text: line))
+            _ = try await nt.json(Made.self, ["a", "--json", "--", added[i].text])
+            added[i].failed = false
             problem = ""
             await ws.wrote()
         } catch {
-            added.append(Line(time: Capture.clock(.now), text: line, failed: true))
-            problem = "Not added: \(error.localizedDescription)"
+            added[i].failed = true
+            problem = "Not added: \(error.localizedDescription). Done tries again; Cancel drops the line."
         }
     }
 }

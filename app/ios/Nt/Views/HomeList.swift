@@ -78,9 +78,10 @@ struct HomeList: View {
                 Spacer()
                 Button { sheet = .capture } label: {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 20))
+                        .font(Brand.text(20))
                         .foregroundStyle(Brand.accent)
                         .frame(width: 44, height: 44)
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge) // it keeps to its button
                 }
                 .accessibilityLabel("Add to today")
             }
@@ -259,17 +260,22 @@ struct ViewLabel: View {
     let symbol: String
     let detail: Text
     var selected = false
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
                 .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(Brand.accent))
-                .frame(width: 24)
-            Text(title).foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(Brand.ink))
-            Spacer(minLength: 8)
-            detail
-                .font(Brand.mono(13))
-                .foregroundStyle(selected ? AnyShapeStyle(.secondary) : AnyShapeStyle(Brand.muted))
+                .frame(minWidth: 24)
+            // at the accessibility sizes the word goes under the name, which then keeps to one line
+            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Text(title).foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(Brand.ink))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                detail
+                    .font(Brand.mono(13))
+                    .foregroundStyle(selected ? AnyShapeStyle(.secondary) : AnyShapeStyle(Brand.muted))
+            }
         }
     }
 }
@@ -283,7 +289,7 @@ struct FolderLabel: View {
         HStack(spacing: 12) {
             Image(systemName: "folder")
                 .foregroundStyle(Brand.muted)
-                .frame(width: 24)
+                .frame(minWidth: 24)
             Text(node.name).foregroundStyle(Brand.ink)
             Spacer(minLength: 8)
             if count {

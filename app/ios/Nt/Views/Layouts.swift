@@ -98,6 +98,14 @@ struct FolderScreen: View {
             .listRowBackground(Brand.surface)
         }
         .scrollContentBackground(.hidden)
+        .overlay {
+            if node?.children?.isEmpty ?? true {
+                Text("Nothing in this folder yet. + makes a note.")
+                    .foregroundStyle(Brand.muted)
+                    .multilineTextAlignment(.center)
+                    .padding(32)
+            }
+        }
         .background(Brand.ground)
         .navigationTitle(node?.name ?? (id as NSString).lastPathComponent)
         .toolbar {
@@ -123,6 +131,7 @@ struct NoteScreen: View {
     var end = false
     var find = ""
     @State private var opened = false
+    @State private var screen = UUID() // this screen, for how far it was scrolled
 
     var body: some View {
         Group {
@@ -132,15 +141,24 @@ struct NoteScreen: View {
             }
         }
         .background(Brand.ground)
-        .safeAreaInset(edge: .top) { if ws.finding { FindBar() } }
+        .safeAreaInset(edge: .top) {
+            VStack(spacing: 0) {
+                if ws.gone { GoneBar() }
+                if ws.finding { FindBar() }
+            }
+        }
         .navigationTitle(ws.title(path))
         .navigationSubtitle(ws.changedLine(path) ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { NoteMenu(path: path, find: { ws.openFind() }) }
         .modifier(PhotoPicking())
         .task(id: path) {
-            // a new note opens with the cursor at its end, the first time only
-            await ws.open(path, anchor: anchor, line: line, end: end && !opened, find: find)
+            // where to in the note is for the first time; Back shows it scrolled as it was
+            if opened {
+                await ws.open(path, from: screen)
+            } else {
+                await ws.open(path, anchor: anchor, line: line, end: end, find: find, from: screen)
+            }
             opened = true
         }
     }
@@ -194,7 +212,12 @@ struct NoteDetail: View {
             return [folders, ws.changedLine(n.path) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         } ?? "")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .top) { if ws.finding { FindBar() } }
+        .safeAreaInset(edge: .top) {
+            VStack(spacing: 0) {
+                if ws.gone { GoneBar() }
+                if ws.finding { FindBar() }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Back", systemImage: "chevron.left") { Task { await ws.back() } }
@@ -237,7 +260,7 @@ struct NoteMenu: ToolbarContent {
             } label: {
                 Image(systemName: "ellipsis")
             }
-            .accessibilityLabel("Rename, move or delete the note")
+            .accessibilityLabel("Find in, rename, move or delete the note")
         }
     }
 }

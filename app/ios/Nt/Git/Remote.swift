@@ -46,12 +46,41 @@ struct Remote: Sendable {
         }
         var known = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: knownHosts))) ?? [:]
         if let was = known[host] {
-            return was == fingerprint ? nil
-                : "the host key of \(host) changed (SHA256:\(fingerprint), was SHA256:\(was)): not connecting; if the change is right, remove \(host) from known_hosts.json"
+            if was == fingerprint {
+                if Self.changed(knownHosts)?.host == host { try? FileManager.default.removeItem(at: Self.changedFile(knownHosts)) }
+                return nil
+            }
+            let new = Changed(host: host, was: was, now: fingerprint)
+            if let data = try? JSONEncoder().encode(new) { try? data.write(to: Self.changedFile(knownHosts), options: .atomic) }
+            return "the host key of \(host) changed (SHA256:\(fingerprint), was SHA256:\(was)): not connecting; if the change is right, trust the new key in Settings › Show and copy the key"
         }
         known[host] = fingerprint
         if let data = try? JSONEncoder().encode(known) { try? data.write(to: knownHosts, options: .atomic) }
         return nil
+    }
+
+    /// Changed is a host that showed another key than the one trusted.
+    struct Changed: Codable, Equatable, Sendable {
+        let host: String
+        let was: String
+        let now: String
+    }
+
+    private static func changedFile(_ knownHosts: URL) -> URL {
+        knownHosts.deletingLastPathComponent().appending(path: "changed_host.json")
+    }
+
+    /// changed is the host last refused for its changed key; nil when there is none.
+    static func changed(_ knownHosts: URL) -> Changed? {
+        try? JSONDecoder().decode(Changed.self, from: Data(contentsOf: changedFile(knownHosts)))
+    }
+
+    /// trustNew trusts the key the host showed, and only that one: another is refused again.
+    static func trustNew(_ c: Changed, in knownHosts: URL) throws {
+        var known = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: knownHosts))) ?? [:]
+        known[c.host] = c.now
+        try JSONEncoder().encode(known).write(to: knownHosts, options: .atomic)
+        try? FileManager.default.removeItem(at: changedFile(knownHosts))
     }
 }
 
