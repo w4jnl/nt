@@ -73,7 +73,7 @@ under [Requirements](#requirements).
    ```
 4. Optional: the nvim plugin, and the agent skill:
    ```sh
-   nt install --nvim    # lazy.nvim: { dir = "~/.local/share/nt/nvim", name = "nt", lazy = false }
+   nt install --nvim    # nvim 0.10 or later; lazy.nvim: { dir = "~/.local/share/nt/nvim", name = "nt", lazy = false }
    nt install --skill   # teach Claude Code and Copilot CLI your notes
    nt install --mcp     # give the Claude desktop app your notes (nt mcp); then quit and open the app
    ```

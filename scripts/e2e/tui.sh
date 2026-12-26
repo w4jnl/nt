@@ -18,10 +18,9 @@ printf -- '---\ntitle: Old day\ndate: 2025-12-31\ntype: daily\n---\n\n# Old day\
 sed -i.bak 's/^pins = \[\]/pins = ["work", "tech"]/' "$N/.nt/config.toml" && rm "$N/.nt/config.toml.bak"
 "$BIN" sync >/dev/null 2>&1
 
-# it takes a moment, as an editor does: Bubble Tea can lose its redraw when one is gone in 1 ms
+# it is gone at once: Bubble Tea before 2.4 could lose the browser's redraw then
 cat > "$T/editor.sh" <<ED
 #!/bin/sh
-sleep 0.2
 for f; do :; done
 printf '%s\n' "\$f" > "$T/edited"
 printf 'Written in the editor.\n' >> "\$f"
