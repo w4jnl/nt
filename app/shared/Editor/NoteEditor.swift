@@ -29,6 +29,7 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var waiting: [() -> Void] = [] // calls made before the page was ready
 
     private(set) var dirty = false
+    private(set) var problem = "" // why the last save did not work
     private var hold: Hold?
     private var saving = false
     private var again = false
@@ -112,9 +113,19 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         page("window.nt.findStep(d)", ["d": dir])
     }
 
-    /// zoom sets the note's text size, the page's zoom.
+    /// locked keeps the note as it is while its file is moved, or once it is gone.
+    func locked(_ on: Bool) {
+        page("window.nt.locked(o)", ["o": on || ws.note?.readOnly == true])
+    }
+
+    /// zoom sets the note's text size: the page's zoom on the Mac, its viewport's scale on iPhone
+    /// and iPad.
     func zoom(_ z: Double) {
+        #if os(macOS)
         web.pageZoom = z
+        #else
+        page("window.nt.zoom(z)", ["z": z])
+        #endif
     }
 
     /// reading turns reading on or off for the note shown (Workspace.reading).
@@ -166,6 +177,7 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func save() async -> Bool {
         saveSoon?.cancel()
         guard ready else { return true }
+        if ws.gone { return !dirty } // its file is not there: GoneBar asks
         if saving {
             again = true
             await withCheckedContinuation { waiters.append($0) }
@@ -185,8 +197,15 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     private func saveOnce() async {
         guard let nt = ws.nt, let note = ws.note, let file = ws.file(note.path) else { return }
-        guard let snap = (try? await call("return window.nt.beginSave()")) as? [String: Any],
-              let seq = snap["seq"] as? Int, let text = snap["text"] as? String else {
+        let asked: Any?
+        do {
+            asked = try await call("return window.nt.beginSave()")
+        } catch {
+            // the page did not answer: what is typed is there still, or went with it (…DidTerminate)
+            if dirty { failed("the note's page did not answer", note.path) }
+            return
+        }
+        guard let snap = asked as? [String: Any], let seq = snap["seq"] as? Int, let text = snap["text"] as? String else {
             if dirty { clean() } // the text is the file's again
             return
         }
@@ -195,8 +214,16 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if note.path.hasPrefix("/") { args.append("--outside") } // a file from Finder: saved without the repository's lock
         do {
             let r = try await nt.json(SaveReply.self, args, input: Data(text.utf8))
-            if r.saved {
+            if r.gone == true {
+                _ = try? await call("window.nt.failed(s)", ["s": seq])
+                dirty = true
+                hold?.release()
+                hold = nil
+                ws.lost()
+            } else if r.saved {
                 keep = false
+                problem = ""
+                ws.settled(.save)
                 ws.saved(note.path, sha: r.sha)
                 if let copy = r.copy {
                     ws.say("\(ws.title(note.path)) changed on disk as well: that version is in \(copy)")
@@ -214,9 +241,44 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             }
         } catch {
             _ = try? await call("window.nt.failed(s)", ["s": seq])
-            ws.say("\(ws.title(note.path)) is not saved: \(error.localizedDescription)")
-            schedule(after: .seconds(10))
+            failed(error.localizedDescription, note.path)
         }
+    }
+
+    /// failed says why the note is not saved, and tries again in ten seconds.
+    private func failed(_ why: String, _ path: String) {
+        problem = why
+        ws.fail("\(ws.title(path)) is not saved: \(why)", about: .save)
+        schedule(after: .seconds(10))
+    }
+
+    /// writeGone writes a note whose file is gone, as it is on screen, to a new file under the
+    /// name it had. It says whether it could.
+    func writeGone() async -> Bool {
+        guard let nt = ws.nt, let note = ws.note, let file = ws.file(note.path) else { return false }
+        do {
+            guard let text = try await call("return window.nt.text()") as? String else { return false }
+            var args = ["_editor", "save", file.path, "--base", note.sha, "--keep"]
+            if note.path.hasPrefix("/") { args.append("--outside") }
+            _ = try await nt.json(SaveReply.self, args, input: Data(text.utf8))
+            discard()
+            wrote = true
+            return true
+        } catch {
+            ws.fail("\(ws.title(note.path)) is not saved: \(error.localizedDescription)", about: .save)
+            return false
+        }
+    }
+
+    /// discard lets go of what is not saved.
+    func discard() {
+        saveSoon?.cancel()
+        dirty = false
+        keep = false
+        problem = ""
+        ws.settled(.save)
+        hold?.release()
+        hold = nil
     }
 
     struct SaveReply: Decodable, Equatable {
@@ -224,6 +286,7 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let sha: String
         var text: String?
         var copy: String?
+        var gone: Bool? // renamed or deleted since it was read: not saved
     }
 
     private func edited() {
@@ -324,6 +387,9 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "find":
             ws.findAt = body["at"] as? Int ?? 0
             ws.findOf = body["of"] as? Int ?? 0
+        case "endfind": // Escape in the note
+            ws.finding = false
+            ws.closeFind()
         case "focus":
             ws.editing = body["on"] as? Bool ?? false
             #if os(iOS)
@@ -385,7 +451,7 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             guard ws.note?.path == note.path else { return }
             page("window.nt.insertImage(p, l)", ["p": pos, "l": p.markdown])
         } catch {
-            ws.say(error.localizedDescription)
+            ws.fail(error.localizedDescription)
         }
     }
 
@@ -411,10 +477,13 @@ final class NoteEditor: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // what was not saved went with the page; show the note as it is on disk
         ready = false
-        dirty = false
-        hold?.release()
-        hold = nil
+        let lost = dirty
+        discard()
+        if lost, let n = ws.note {
+            ws.fail("The page of \(ws.title(n.path)) stopped, and what was typed since its last save is lost: the note is as it was saved")
+        }
         webView.reload()
+        ws.zoom()
         if let n = ws.note { ws.show(n.path, reload: true) }
     }
 }

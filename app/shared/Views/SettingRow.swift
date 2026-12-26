@@ -19,12 +19,12 @@ struct SettingRow: View {
                     .foregroundStyle(Brand.ink)
             }
             Text(setting.help)
-                .font(.system(size: 11))
+                .font(Brand.text(11))
                 .foregroundStyle(Brand.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if !problem.isEmpty {
                 Text("◆ \(problem)")
-                    .font(.system(size: 11))
+                    .font(Brand.text(11))
                     .foregroundStyle(Brand.alert)
             }
         }

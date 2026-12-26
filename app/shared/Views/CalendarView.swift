@@ -7,6 +7,8 @@ import SwiftUI
 struct CalendarView: View {
     @Environment(Workspace.self) private var ws
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var type
+    private var large: Bool { type.isAccessibilitySize } // what is side by side goes under each other
 
     var body: some View {
         let day = ws.calendarDay.isEmpty ? ws.today : ws.calendarDay
@@ -51,27 +53,13 @@ struct CalendarView: View {
         let p = Agenda.parts(day) ?? (2026, 1, 1)
         let dueOpen = Dictionary(grouping: ws.todos.filter { !$0.done && !$0.due.isEmpty }, by: \.due)
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Text("\(Agenda.months[p.month - 1]) \(Text(String(p.year)).foregroundStyle(Brand.muted).fontWeight(.regular))")
-                    .font(.system(size: 28, weight: .semibold))
-                    .kerning(-0.3)
-                    .foregroundStyle(Brand.ink)
-                Spacer()
-                stepButton("chevron.left", "Previous month") { _ = go(day, months: -1) }
-                stepButton("chevron.right", "Next month") { _ = go(day, months: 1) }
-                Button("Today") { ws.calendarDay = "" }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Brand.accent)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-            }
-            .padding(.bottom, 18)
+            header(p, day)
+                .padding(.bottom, 18)
             let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 2), count: 7)
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], id: \.self) {
                     Text($0)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Brand.text(11, .semibold))
                         .foregroundStyle(Brand.muted)
                         .padding(.bottom, 4)
                         .accessibilityHidden(true)
@@ -80,8 +68,10 @@ struct CalendarView: View {
                     cell(d, selected: d.date == day, due: dueOpen[d.date] ?? [])
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge) // seven columns: a number keeps to its circle
             // the key says in words what a colour repeats: bold for a journal, a past date for overdue
-            HStack(spacing: 18) {
+            let key = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 18))
+            key {
                 Text("\(Text("Bold date").foregroundStyle(Brand.ink).fontWeight(.medium)): a journal")
                 HStack(spacing: 6) {
                     dot(Brand.muted)
@@ -92,12 +82,58 @@ struct CalendarView: View {
                     Text("overdue (a past date)")
                 }
             }
-            .font(.system(size: 12))
+            .font(Brand.text(12))
             .foregroundStyle(Brand.muted)
             .padding(.top, 18)
             .accessibilityHidden(true)
         }
     }
+
+    /// header is the month's name with its steps and Today, under each other where they do not fit.
+    private func header(_ p: (year: Int, month: Int, day: Int), _ day: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                title(p).fixedSize()
+                Spacer(minLength: 8)
+                steps(day)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                title(p).minimumScaleFactor(0.5)
+                steps(day)
+            }
+        }
+    }
+
+    private func title(_ p: (year: Int, month: Int, day: Int)) -> some View {
+        Text("\(Agenda.months[p.month - 1]) \(Text(String(p.year)).foregroundStyle(Brand.muted).fontWeight(.regular))")
+            .font(Brand.text(28, .semibold))
+            .kerning(-0.3)
+            .foregroundStyle(Brand.ink)
+            .lineLimit(1)
+    }
+
+    private func steps(_ day: String) -> some View {
+        HStack(spacing: 4) {
+            stepButton("chevron.left", "Previous month") { _ = go(day, months: -1) }
+            stepButton("chevron.right", "Next month") { _ = go(day, months: 1) }
+            Button { ws.calendarDay = "" } label: {
+                Text("Today")
+                    .font(Brand.text(13))
+                    .foregroundStyle(Brand.accent)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: Self.step)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// step is how large the month's buttons are: on iPhone and iPad for a finger.
+    #if os(macOS)
+    private static let step: CGFloat = 28
+    #else
+    private static let step: CGFloat = 44
+    #endif
 
     /// dot is the `•` under a date with todos due, drawn large enough for its colour to show.
     private func dot(_ color: Color) -> some View {
@@ -107,9 +143,9 @@ struct CalendarView: View {
     private func stepButton(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(Brand.text(12, .semibold))
                 .foregroundStyle(Brand.muted)
-                .frame(width: 28, height: 28)
+                .frame(width: Self.step, height: Self.step)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -121,7 +157,7 @@ struct CalendarView: View {
         let today = d.date == ws.today
         let journal = ws.journalDays.contains(d.date)
         let late = !due.isEmpty && d.date < ws.today
-        let color: Color = !d.inMonth ? Brand.faint : today ? Brand.accent : journal ? Brand.ink : Brand.muted
+        let color: Color = !d.inMonth ? Brand.muted : today ? Brand.accent : journal ? Brand.ink : Brand.muted
         let weight: Font.Weight = today ? .bold : journal ? .medium : .regular
         var words = [Agenda.long(d.date)]
         if today { words.append("today") }
@@ -136,7 +172,7 @@ struct CalendarView: View {
         } label: {
             VStack(spacing: 1) {
                 Text("\(d.day)")
-                    .font(.system(size: 15, weight: weight))
+                    .font(Brand.text(d.inMonth ? 15 : 12, weight)) // the days around the month are smaller
                     .foregroundStyle(color)
                     .frame(width: 34, height: 34)
                     .background(selected ? Brand.accentSoft : .clear, in: Circle())
@@ -160,8 +196,8 @@ struct CalendarView: View {
         let reports = ws.reports(on: day)
         let todos = ws.todos.filter { $0.done ? $0.doneOn == day : $0.due == day }
         return VStack(alignment: .leading, spacing: 0) {
-            Text("\(Agenda.long(day, thisYear: String(ws.today.prefix(4))))\(Text(isToday ? "  today" : "").font(.system(size: 13)).foregroundStyle(Brand.accent))")
-                .font(.system(size: 19, weight: .semibold))
+            Text("\(Agenda.long(day, thisYear: String(ws.today.prefix(4))))\(Text(isToday ? "  today" : "").font(Brand.text(13)).foregroundStyle(Brand.accent))")
+                .font(Brand.text(19, .semibold))
                 .foregroundStyle(Brand.ink)
                 .padding(.bottom, 22)
 
@@ -189,12 +225,12 @@ struct CalendarView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text(t.done ? "✓" : "○")
                                     .foregroundStyle(t.done ? Brand.ok : Brand.muted)
-                                    .frame(width: 14)
+                                    .frame(minWidth: 14)
                                 Text(t.text)
                                     .foregroundStyle(t.done ? Brand.muted : Brand.ink)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .font(.system(size: 14))
+                            .font(Brand.text(14))
                             .padding(.vertical, 5)
                             .contentShape(Rectangle())
                         }
@@ -208,7 +244,7 @@ struct CalendarView: View {
 
     private func label(_ s: String) -> some View {
         Text(s)
-            .font(.system(size: 12, weight: .semibold))
+            .font(Brand.text(12, .semibold))
             .foregroundStyle(Brand.muted)
             .padding(.bottom, 6)
     }
@@ -219,7 +255,7 @@ struct CalendarView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Button(ws.title(ws.journalPath(day))) { openJournal(day) }
                     .buttonStyle(.plain)
-                    .font(.system(size: 15))
+                    .font(Brand.text(15))
                     .foregroundStyle(Brand.accent)
                     .padding(.bottom, 4)
                 ForEach(Array(ws.log(of: day).enumerated()), id: \.offset) { _, l in
@@ -227,9 +263,9 @@ struct CalendarView: View {
                         Text(l.time)
                             .font(Brand.mono(12))
                             .foregroundStyle(Brand.muted)
-                            .frame(width: 48, alignment: .leading)
+                            .frame(minWidth: 48, alignment: .leading)
                         Text(l.text)
-                            .font(.system(size: 13))
+                            .font(Brand.text(13))
                             .foregroundStyle(Brand.ink)
                     }
                 }
@@ -237,11 +273,11 @@ struct CalendarView: View {
         } else if isToday {
             Button("Start today's journal") { Task { await ws.goToday() } }
                 .buttonStyle(.plain)
-                .font(.system(size: 15))
+                .font(Brand.text(15))
                 .foregroundStyle(Brand.accent)
         } else {
             Text("No journal")
-                .font(.system(size: 14))
+                .font(Brand.text(14))
                 .foregroundStyle(Brand.muted)
         }
     }
@@ -249,7 +285,8 @@ struct CalendarView: View {
     /// nextTodo says there is nothing due on the day, and names the next todo due after it.
     private func nextTodo(after day: String, isToday: Bool) -> some View {
         let next = ws.todos.filter { !$0.done && $0.due > day }.min { $0.due < $1.due }
-        return HStack(spacing: 0) {
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             Text(isToday ? "None today." : "None.")
             if let next {
                 Text(" Next: ")
@@ -259,9 +296,9 @@ struct CalendarView: View {
                 Text(", \(next.when).")
             }
         }
-        .font(.system(size: 14))
+        .font(Brand.text(14))
         .foregroundStyle(Brand.muted)
-        .lineLimit(1)
+        .lineLimit(large ? nil : 1)
     }
 
     private func openJournal(_ day: String) {
@@ -278,24 +315,29 @@ struct CalendarView: View {
 struct ReportRow: View {
     let report: AgentReport
     @Environment(Workspace.self) private var ws
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let st = report.state
+        let large = type.isAccessibilitySize
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         Button {
             ws.go(report.path)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(st.glyph)
                     .foregroundStyle(Brand.tone(st.tone))
-                    .frame(width: 14)
-                Text("\(Text(report.project).fontWeight(.medium).foregroundStyle(Brand.ink))\(Text(report.summary.isEmpty ? "" : "  " + report.summary).foregroundStyle(Brand.muted))")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(report.host.isEmpty ? st.word : "\(report.host) · \(st.word)")
-                    .font(Brand.mono(11))
-                    .foregroundStyle(st.tone == .ok || st.tone == .muted ? Brand.muted : Brand.tone(st.tone))
+                    .frame(minWidth: 14)
+                layout {
+                    Text("\(Text(report.project).fontWeight(.medium).foregroundStyle(Brand.ink))\(Text(report.summary.isEmpty ? "" : "  " + report.summary).foregroundStyle(Brand.muted))")
+                        .lineLimit(large ? 3 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(report.host.isEmpty ? st.word : "\(report.host) · \(st.word)")
+                        .font(Brand.mono(11))
+                        .foregroundStyle(st.tone == .ok || st.tone == .muted ? Brand.muted : Brand.tone(st.tone))
+                }
             }
-            .font(.system(size: 14))
+            .font(Brand.text(14))
             .padding(.vertical, 5)
             .contentShape(Rectangle())
         }

@@ -235,7 +235,7 @@ enum Agenda {
     /// frontmatter is the flat YAML at the top of a note, key by key, quotes taken off.
     nonisolated static func frontmatter(_ text: String) -> [String: String] {
         var out: [String: String] = [:]
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return out }
         for line in lines.dropFirst() {
             let l = line.trimmingCharacters(in: .whitespaces)
@@ -255,7 +255,7 @@ enum Agenda {
     nonisolated static func log(_ text: String) -> [LogLine] {
         var out: [LogLine] = []
         var inLog = false
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             if line.hasPrefix("## ") {
                 inLog = line.dropFirst(3).trimmingCharacters(in: .whitespaces) == "Log"
                 continue

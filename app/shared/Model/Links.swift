@@ -1,8 +1,20 @@
 // Where a link in a note points (docs/format.md §4, Links): relative to the note, with the
 // extension, percent-encoded where needed, an optional #anchor.
 import Foundation
+import UniformTypeIdentifiers
 
 enum Links {
+    /// opens says whether a click may open the file at url in its app: pictures, PDF, sound, film
+    /// and plain text. Anything else can be a program, or a page that runs one, and is shown in
+    /// Finder.
+    nonisolated static func opens(_ url: URL) -> Bool {
+        let file = url.resolvingSymlinksInPath()
+        guard (try? file.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true,
+              let type = UTType(filenameExtension: file.pathExtension) else { return false }
+        if type.conforms(to: .sourceCode) || type.conforms(to: .svg) { return false }
+        return [.image, .pdf, .audiovisualContent, .plainText].contains { type.conforms(to: $0) }
+    }
+
     /// Target is what following a link does.
     enum Target: Equatable, Sendable {
         case note(String, anchor: String) // a note in the repository

@@ -8,11 +8,17 @@ struct FindBar: View {
     @Environment(Workspace.self) private var ws
     @FocusState private var focused: Bool
 
+    #if os(macOS)
+    private let gap: CGFloat = 8
+    #else
+    private let gap: CGFloat = 20 // between buttons a finger presses
+    #endif
+
     var body: some View {
         @Bindable var ws = ws
-        HStack(spacing: 8) {
+        HStack(spacing: gap) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
+                .font(Brand.text(12))
                 .foregroundStyle(Brand.muted)
             TextField("Find in note", text: $ws.findText)
                 .textFieldStyle(.plain)
@@ -23,18 +29,22 @@ struct FindBar: View {
             Text(ws.findCount)
                 .font(Brand.mono(11))
                 .foregroundStyle(Brand.muted)
-            Button { ws.findStep(-1) } label: { Image(systemName: "chevron.up") }
+            Button { ws.findStep(-1) } label: { Image(systemName: "chevron.up").touchTarget(14) }
                 .accessibilityLabel("The hit before")
-            Button { ws.findStep(1) } label: { Image(systemName: "chevron.down") }
+            Button { ws.findStep(1) } label: { Image(systemName: "chevron.down").touchTarget(14) }
                 .accessibilityLabel("The next hit")
-            Button { ws.closeFind() } label: { Image(systemName: "xmark") }
+            Button { ws.closeFind() } label: { Image(systemName: "xmark").touchTarget(14) }
                 .accessibilityLabel("Done")
         }
         .buttonStyle(.plain)
-        .font(.system(size: 13))
+        .font(Brand.text(13))
         .foregroundStyle(Brand.ink)
         .padding(.horizontal, 10)
+        #if os(macOS)
         .frame(height: 28)
+        #else
+        .frame(minHeight: 44)
+        #endif
         .background(Brand.sunk, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Brand.line))
         .padding(.horizontal, 18)

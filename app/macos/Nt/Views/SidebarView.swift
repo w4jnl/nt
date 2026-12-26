@@ -6,6 +6,7 @@ import SwiftUI
 /// sidebar is hidden, and out of the list, whose rows would scroll under it.
 struct SidebarView: View {
     @Environment(Workspace.self) private var ws
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +28,7 @@ struct SidebarView: View {
                     guard case .note(let path) = now else { return }
                     Task {
                         try? await Task.sleep(for: .milliseconds(150)) // the folders open first
-                        withAnimation { proxy.scrollTo(path) }
+                        withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(path) }
                     }
                 }
         }

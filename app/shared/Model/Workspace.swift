@@ -1,6 +1,7 @@
 // Workspace is the app's state: the repository nt works on, its index, the note on screen, the
 // sync state. Files are read here; everything that writes goes through nt, the note's text
 // through its editor (NoteEditor).
+import Accessibility
 import Foundation
 import Observation
 #if os(macOS)
@@ -39,6 +40,14 @@ final class Workspace {
         case delete(String)
 
         var id: String { "\(self)" }
+    }
+
+    /// Trouble is something that went wrong, and what about: the next save that works takes a
+    /// save's away, the next sync a sync's.
+    struct Trouble: Equatable {
+        enum About { case save, sync, other }
+        let text: String
+        var about = About.other
     }
 
     /// Removal is what nt rm deletes, or would: nt rm --json.
@@ -118,11 +127,21 @@ final class Workspace {
     var todos: [Todo] = [] // every todo, open ones overdue first, as nt todo --all lists them
     var journalDays: Set<String> = [] // the days that have a journal, YYYY-MM-DD
     var calendarDay = "" // the day the calendar shows; "" for today
-    var flash = "" // one line for the person: what went wrong, or where a link pointed
+    var flash = "" // one line for the person, for a moment: what was done, or where a link pointed
+    var trouble: Trouble? // what went wrong, on screen until it is dismissed or put right
+    var gone = false // the note on screen was renamed or deleted elsewhere: it takes no writing (GoneBar)
     var words = 0
     // Find in the note on screen (FindBar): the words typed are marked as a search's are, and
     // the page says which hit the cursor is on of how many.
     var finding = false
+    /// noteShown says whether the note is what the window shows, and not a view in its place.
+    var noteShown: Bool {
+        switch selection {
+        case .todos, .calendar, .agents: false
+        case .weekly: note != nil && weeklyPath != nil
+        default: note != nil
+        }
+    }
     var findText = ""
     var findAt = 0
     var findOf = 0
@@ -159,7 +178,7 @@ final class Workspace {
     var textSize = TextSize(rawValue: UserDefaults.standard.double(forKey: "textSize")) ?? .standard {
         didSet {
             UserDefaults.standard.set(textSize.rawValue, forKey: "textSize")
-            editor?.zoom(textSize.rawValue)
+            zoom()
         }
     }
     var active = true // the app is in front; the menu bar's alert mark blinks only while it is not
@@ -191,7 +210,9 @@ final class Workspace {
     @ObservationIgnored private var flashTask: Task<Void, Never>?
     @ObservationIgnored private var sidebarBeforeFocus = true
     @ObservationIgnored private var reportCache: [String: [AgentReport]] = [:]
-    @ObservationIgnored private var quitting = false
+    @ObservationIgnored private var moving = false // nt is moving or deleting files: one missing is not gone
+    @ObservationIgnored private var screen: UUID? // the iPhone's screen that shows the note
+    @ObservationIgnored private var tops: [UUID: Double] = [:] // how far each of its screens was scrolled when another took the note
     @ObservationIgnored private var opening = 0 // counts opens, so the last one asked for wins
     @ObservationIgnored private var askedFile: URL? // a file asked for before the repository was ready
     @ObservationIgnored private var starting = false
@@ -277,15 +298,38 @@ final class Workspace {
         }
         if editor == nil {
             editor = NoteEditor(workspace: self)
-            editor?.zoom(textSize.rawValue)
+            zoom()
         }
         phase = .ready
         return true
     }
 
+    /// zoom sizes the note's text: the size chosen, and on iPhone and iPad the system's text size
+    /// with it.
+    func zoom() {
+        #if os(macOS)
+        editor?.zoom(textSize.rawValue)
+        #else
+        editor?.zoom(textSize.rawValue * TextSize.system(UIApplication.shared.preferredContentSizeCategory))
+        #endif
+    }
+
+    /// dayTurned reads the notes again once nt's day (day_starts) is another than theirs, as when
+    /// the app comes to the front the next morning.
+    func dayTurned() async {
+        guard let nt, phase == .ready, let was = index?.day, await day() != was else { return }
+        try? await reindex(nt)
+    }
+
     func reindex(_ nt: NT) async throws {
         let ix = try await nt.json(RepoIndex.self, ["_editor", "index"])
+        let turned = index.map { $0.day != ix.day } ?? false
         index = ix
+        if turned, !todayPath.isEmpty {
+            // Today is the new day's; the journal on screen is then a note as any other
+            todayPath = journalPath(ix.day)
+            if selection == .today, let n = note { selection = selectionFor(n.path) }
+        }
         tree = SidebarTree.build(ix, thisYear: String(ix.day.prefix(4)))
         status = SyncStatus.read(stateDir: ix.state)
         reportCache = [:]
@@ -358,7 +402,7 @@ final class Workspace {
             todayPath = try await nt.json(Today.self, ["t", "--json"]).rel
             return todayPath
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
             return nil
         }
     }
@@ -429,27 +473,33 @@ final class Workspace {
 
     /// find is a search's words, marked in the note (the editor page's findField); top is how
     /// far it was scrolled, for Back.
-    func open(_ path: String, anchor: String = "", line: Int = 0, end: Bool = false, reload: Bool = false, find: String = "", top: Double = 0) async {
+    /// The iPhone's screens name themselves (from), and each is scrolled as it was when it shows
+    /// the note again.
+    func open(_ path: String, anchor: String = "", line: Int = 0, end: Bool = false, reload: Bool = false, find: String = "", top: Double = 0, from asked: UUID? = nil) async {
         guard let editor, let url = file(path) else { return }
         opening += 1
         let mine = opening
-        if path == note?.path, !reload {
+        if path == note?.path, !reload, asked == nil || asked == screen {
             if !anchor.isEmpty { editor.scroll(to: anchor) } else if line > 0 { editor.go(to: line) }
             selection = selectionFor(path)
             return
         }
         guard await editor.save() else {
-            say("\(title(note?.path ?? path)) is not saved, so it stays open")
+            fail("\(title(note?.path ?? path)) stays open: \(unsavedWhy)", about: .save)
             return
         }
+        if let screen, asked != nil { tops[screen] = await editor.top() }
+        let top = asked.flatMap { tops.removeValue(forKey: $0) } ?? top
         guard mine == opening else { return } // another note was asked for while this one waited
         guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
-            say("\(path) cannot be read: is it still there?")
+            fail("\(path) cannot be read: is it still there?")
             return
         }
         let was = outside
         let n = OpenNote(path: path, sha: sha256(data), readOnly: Self.readOnly(text), backlinks: backlinks(path))
         note = n
+        gone = false
+        screen = asked
         if outside { // a file from Finder: the note alone, the sidebar back with the next note from the repository
             outsideTitle = Self.heading(text) ?? ((path as NSString).lastPathComponent as NSString).deletingPathExtension
             if !was {
@@ -491,7 +541,7 @@ final class Workspace {
     /// not know; nil without one.
     nonisolated static func heading(_ text: String) -> String? {
         var inFront = false
-        for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+        for (i, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             let l = line.trimmingCharacters(in: .whitespaces)
             if l == "---" && (i == 0 || inFront) {
                 inFront.toggle()
@@ -517,7 +567,7 @@ final class Workspace {
     /// whenever it changes, so an edit would not last.
     nonisolated static func readOnly(_ text: String) -> Bool {
         guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n") else { return false }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst() {
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).dropFirst() {
             let l = line.trimmingCharacters(in: .whitespaces)
             if l == "---" { break }
             if l == "type: digest" || l == "type: weekly" { return true }
@@ -599,7 +649,9 @@ final class Workspace {
             }
         case .anchor(let a): scroll(to: a)
         #if os(macOS)
-        case .file(let path): if let u = file(path) { NSWorkspace.shared.open(u) }
+        case .file(let path):
+            guard let u = file(path) else { return }
+            if Links.opens(u) { NSWorkspace.shared.open(u) } else { NSWorkspace.shared.activateFileViewerSelecting([u]) }
         case .web(let url): NSWorkspace.shared.open(url)
         #else
         case .file(let path): preview = file(path)
@@ -698,12 +750,12 @@ final class Workspace {
         do {
             let out = try await nt.run(["todo"] + args + ["--json"])
             ok = out.status == 0
-            if !ok { say(NTError.message(out.stderr)) }
+            if !ok { fail(NTError.message(out.stderr)) }
             #if !os(macOS)
             if ok { await wrote() }
             #endif
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
         }
         await loadTodos()
         return ok
@@ -787,7 +839,7 @@ final class Workspace {
             await afterWrite()
             if let navigate { navigate(c.rel, "", 0, true, "") } else { await open(c.rel, end: true) }
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
         }
     }
 
@@ -826,7 +878,7 @@ final class Workspace {
             if navigate == nil { selection = .folder(m.rel) }
             return true
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
             return false
         }
     }
@@ -846,8 +898,10 @@ final class Workspace {
 
     private func relocate(_ args: [String]) async -> Bool {
         guard let nt else { return false }
+        hold(true) // what is typed while the file moves would be written under its old name
+        defer { hold(false) }
         guard await editor?.save() ?? true else {
-            say("\(title(note?.path ?? "")) is not saved, so nothing moves")
+            fail("Nothing moves: \(unsavedWhy)", about: .save)
             return false
         }
         do {
@@ -864,7 +918,7 @@ final class Workspace {
             if let n = note, new(n.path) != n.path { await open(new(n.path), reload: true) }
             return true
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
             return false
         }
     }
@@ -876,7 +930,7 @@ final class Workspace {
         do {
             return try await nt.json(Removal.self, ["rm", "--dry-run", "--json", "--", path])
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
             return nil
         }
     }
@@ -886,8 +940,10 @@ final class Workspace {
     @discardableResult
     func remove(_ path: String) async -> Bool {
         guard let nt else { return false }
+        hold(true)
+        defer { hold(false) }
         guard await editor?.save() ?? true else {
-            say("\(title(note?.path ?? "")) is not saved, so nothing is deleted")
+            fail("Nothing is deleted: \(unsavedWhy)", about: .save)
             return false
         }
         do {
@@ -903,9 +959,55 @@ final class Workspace {
             say("Deleted " + (r.title ?? r.rel))
             return true
         } catch {
-            say(error.localizedDescription)
+            fail(error.localizedDescription)
             return false
         }
+    }
+
+    /// hold keeps the note on screen as it is while nt moves or deletes files.
+    private func hold(_ on: Bool) {
+        moving = on
+        if !gone { editor?.locked(on) }
+    }
+
+    /// subject is what File › Rename…, Move… and Delete… are for: the folder selected in the
+    /// sidebar, else the note on screen.
+    var subject: (path: String, folder: Bool)? {
+        if case .folder(let f) = selection { return (f, true) }
+        guard noteShown, !outside, let n = note else { return nil }
+        return (n.path, false)
+    }
+
+    // MARK: A note gone from under the person
+
+    /// lost: the file of the note on screen is not there any more, renamed or deleted by another
+    /// writer. The note takes no more writing, and GoneBar asks what to do with it.
+    func lost() {
+        guard !gone, note != nil else { return }
+        gone = true
+        editor?.locked(true)
+    }
+
+    /// keepGone writes the note again, as a new file under the name it had.
+    func keepGone() async {
+        guard gone, let n = note, let editor, await editor.writeGone() else { return }
+        #if os(macOS)
+        await open(n.path, reload: true)
+        await afterWrite()
+        #else
+        await open(n.path, reload: true, from: screen)
+        await afterWrite()
+        #endif
+    }
+
+    /// closeGone closes the note, and what was typed in it since goes with it.
+    func closeGone() async {
+        guard gone, let n = note else { return }
+        editor?.discard()
+        note = nil
+        gone = false
+        history.removeAll { $0.names(n.path) }
+        if navigate != nil { removed?(n.path) } else { await openToday() }
     }
 
     /// afterWrite reads the notes again after nt wrote: the Mac's watcher would, a moment later;
@@ -976,21 +1078,46 @@ final class Workspace {
         #endif
     }
 
-    /// finish saves the note before the app quits, and says whether it may. When nt cannot save
-    /// it, the app stays, once: a second Quit leaves without it.
-    func finish() async -> Bool {
-        guard let editor else { return true }
-        if await editor.save() {
-            editor.kick()
-            return true
+    /// finish saves the note before the app quits: nil when it may, else why the note is not
+    /// saved, also when nt has not answered within limit.
+    func finish(within limit: Duration = .seconds(10)) async -> String? {
+        guard let editor else { return nil }
+        let first = First()
+        let saved = await withCheckedContinuation { c in
+            first.answer = c
+            Task { first.give(await editor.save()) }
+            Task {
+                try? await Task.sleep(for: limit)
+                first.give(nil)
+            }
         }
-        if quitting { return true }
-        quitting = true
-        say("\(title(note?.path ?? "")) is not saved. Quit again to leave without it.")
-        return false
+        if saved == true {
+            editor.kick()
+            return nil
+        }
+        guard editor.dirty else { return nil }
+        return saved == nil ? "nt did not answer within \(limit.components.seconds) seconds" : unsavedWhy
+    }
+
+    /// First takes the first of two answers, the save's or the clock's.
+    private final class First {
+        var answer: CheckedContinuation<Bool?, Never>?
+
+        func give(_ saved: Bool?) {
+            answer?.resume(returning: saved)
+            answer = nil
+        }
     }
 
     var unsaved: Bool { editor?.dirty ?? false }
+
+    /// unsavedWhy is why the note on screen is not saved.
+    var unsavedWhy: String {
+        let name = title(note?.path ?? "")
+        if gone { return "\(name) was renamed or deleted elsewhere. Keep it as a new note, or close it." }
+        let why = editor?.problem ?? ""
+        return why.isEmpty ? "\(name) is not saved" : "\(name) is not saved: \(why)"
+    }
 
     /// broken are the link destinations of the note on screen that point at nothing.
     func broken(_ dests: [String]) -> [String] {
@@ -1079,8 +1206,9 @@ final class Workspace {
 
     // MARK: Sync
 
-    /// needsYou says sync needs the person: a conflict or an error. Offline is not one.
-    var needsYou: Bool { status?.state == "conflict" || status?.state == "error" }
+    /// needsYou says sync needs the person: a conflict, a key the remote refused or an error.
+    /// Offline is not one.
+    var needsYou: Bool { ["conflict", "auth", "error"].contains(status?.state) }
 
     func syncNow() async {
         guard let nt, !syncing else { return }
@@ -1088,7 +1216,7 @@ final class Workspace {
         let out = try? await nt.run(["sync", "--json"])
         syncing = false
         if let ix = index { status = SyncStatus.read(stateDir: ix.state) }
-        if let out, out.status != 0 { say(NTError.message(out.stderr)) }
+        if let out, out.status != 0 { fail(NTError.message(out.stderr), about: .sync) } else { settled(.sync) }
         #if !os(macOS)
         // no watcher on the phone: what the sync merged is read here
         try? await reindex(nt)
@@ -1101,7 +1229,8 @@ final class Workspace {
     #if os(macOS)
     private func watch() {
         guard let ix = index else { return }
-        let root = ix.root, state = ix.state
+        // FSEvents names files by their real paths: a repository behind a link too (/tmp)
+        let root = RepoWatcher.real(ix.root), state = RepoWatcher.real(ix.state)
         watcher = RepoWatcher(paths: [root, state]) { [weak self] paths in
             Task { @MainActor in self?.changed(paths, root: root, state: state) }
         }
@@ -1128,10 +1257,15 @@ final class Workspace {
 
     /// reloadIfChanged hands the editor the note on screen as another writer left it on disk.
     func reloadIfChanged() async {
-        guard let n = note, let url = file(n.path), let editor else { return }
+        guard !moving, let n = note, let url = file(n.path), let editor else { return }
         guard let data = try? Data(contentsOf: url) else {
-            say("\(n.path) was moved or deleted")
+            if !FileManager.default.fileExists(atPath: url.path) { lost() }
             return
+        }
+        if gone { // it is back, as after git wrote it again
+            gone = false
+            editor.locked(false)
+            await editor.save()
         }
         let sha = sha256(data)
         guard sha != n.sha, let text = String(data: data, encoding: .utf8) else { return }
@@ -1140,7 +1274,22 @@ final class Workspace {
 
     // MARK: Messages
 
+    /// fail says what went wrong. It stays until the person dismisses it, or what it is about works
+    /// again (settled).
+    func fail(_ msg: String, about: Trouble.About = .other) {
+        guard trouble?.text != msg else { return }
+        trouble = Trouble(text: msg, about: about)
+        AccessibilityNotification.Announcement(msg).post()
+    }
+
+    /// settled takes away what went wrong about something that works again.
+    func settled(_ about: Trouble.About) {
+        if trouble?.about == about { trouble = nil }
+    }
+
+    /// say says msg for a moment.
     func say(_ msg: String) {
+        AccessibilityNotification.Announcement(msg).post()
         flash = msg
         flashTask?.cancel()
         flashTask = Task {

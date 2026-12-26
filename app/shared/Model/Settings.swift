@@ -3,6 +3,9 @@
 // shows them and changes one through nt config set, which keeps the file's comments and checks
 // the result loads (docs/design.md §4, Settings).
 import Foundation
+#if !os(macOS)
+import UIKit
+#endif
 
 struct ConfigSetting: Decodable, Equatable, Identifiable, Sendable {
     let key: String
@@ -40,6 +43,15 @@ enum TextSize: Double, CaseIterable, Identifiable, Sendable {
     case larger = 1.3
 
     var id: Double { rawValue }
+
+    #if !os(macOS)
+    /// system is the system's text size (Settings › Display & Brightness) as a zoom for the note:
+    /// 1 at the standard size, at most twice that, so a line keeps enough words on a phone.
+    static func system(_ size: UIContentSizeCategory) -> Double {
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
+        return min(body.pointSize / 17, 2)
+    }
+    #endif
 
     var name: String {
         switch self {

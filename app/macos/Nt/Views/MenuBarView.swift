@@ -23,19 +23,20 @@ final class MenuClock {
 }
 
 /// MenuBarLabel is nt's mark in the menu bar: the template mark, and while sync needs you (a
-/// conflict, an error; offline is not one) the solid alert mark, alternating with it every
-/// 1150 ms until the app is in front.
+/// conflict, a refused key, an error; offline is not one) the solid alert mark, alternating with it every
+/// 1150 ms until the app is in front; with Reduce Motion it stays on.
 struct MenuBarLabel: View {
     @Environment(Workspace.self) private var ws
     @Environment(MenuClock.self) private var clock
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(nsImage: MarkImage.mark(alert: ws.needsYou && (ws.active || clock.on)))
+        Image(nsImage: MarkImage.mark(alert: ws.needsYou && (ws.active || clock.on || reduceMotion)))
     }
 }
 
 /// MenuBarMenu is the menu under the mark: the sync state, adding a line or a todo, the notes
-/// opened last, Sync now, the window, Settings and Quit.
+/// opened last, Sync Now, the window, Settings and Quit.
 struct MenuBarMenu: View {
     @Environment(Workspace.self) private var ws
     @Environment(Capture.self) private var capture
@@ -49,7 +50,7 @@ struct MenuBarMenu: View {
         Text(b.detail.isEmpty ? "\(b.glyph) \(b.word)" : "\(b.glyph) \(b.word) · \(b.detail)")
         Divider()
         add
-        Button("New todo…") { capture.open(.todo) }
+        Button("New Todo…") { capture.open(.todo) }
         let recent = ws.recentNotes(3)
         if !recent.isEmpty {
             Divider()
@@ -66,7 +67,7 @@ struct MenuBarMenu: View {
             }
         }
         Divider()
-        Button("Sync now") { Task { await ws.syncNow() } }
+        Button("Sync Now") { Task { await ws.syncNow() } }
             .disabled(ws.syncing)
         Button("Open nt") { bringForward() }
         Button("Settings…") {
@@ -79,15 +80,15 @@ struct MenuBarMenu: View {
             .keyboardShortcut("q")
     }
 
-    /// add is Add to today, with the capture shortcut beside it when a menu can show it.
+    /// add is Add to Today, with the capture shortcut beside it when a menu can show it.
     @ViewBuilder
     private var add: some View {
         let s = key.shortcut
         if let k = s.keyEquivalent {
-            Button("Add to today…") { capture.open(.today) }
+            Button("Add to Today…") { capture.open(.today) }
                 .keyboardShortcut(k, modifiers: EventModifiers(s))
         } else {
-            Button("Add to today…") { capture.open(.today) }
+            Button("Add to Today…") { capture.open(.today) }
         }
     }
 

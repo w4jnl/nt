@@ -7,8 +7,10 @@ struct PaletteView: View {
     let mode: Workspace.PaletteMode
     @Environment(Workspace.self) private var ws
     @State private var query = ""
-    @State private var sel = 0
+    @State private var sel: String? // the row the arrows chose, by its id; nil is the first
     @State private var hits: [Workspace.SearchHit] = []
+    @State private var searched = "" // the words hits are for
+    @State private var waiting = false // Return was pressed while the search still ran
     @FocusState private var focused: Bool
 
     struct Row: Identifiable, Equatable {
@@ -40,8 +42,8 @@ struct PaletteView: View {
                         .font(.system(size: 18))
                         .focused($focused)
                         .onSubmit { open(rows) }
-                        .onKeyPress(.downArrow) { move(1, rows.count); return .handled }
-                        .onKeyPress(.upArrow) { move(-1, rows.count); return .handled }
+                        .onKeyPress(.downArrow) { move(1, rows); return .handled }
+                        .onKeyPress(.upArrow) { move(-1, rows); return .handled }
                         .onKeyPress(.escape) { close(); return .handled }
                     Text("esc")
                         .font(Brand.mono(11))
@@ -61,23 +63,35 @@ struct PaletteView: View {
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Brand.line))
             .shadow(color: .black.opacity(0.28), radius: 28, y: 12)
             .padding(.top, 64)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
         }
         .onAppear {
             focused = true
             query = ws.searchAsked ?? UserDefaults.standard.string(forKey: "NTQuery") ?? ""
             ws.searchAsked = nil
         }
-        .onChange(of: query) { sel = 0 }
+        .onChange(of: query) {
+            sel = nil
+            waiting = false
+        }
+        .onChange(of: searched) {
+            if waiting, !searching { open(self.rows()) }
+        }
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespaces)
             guard q.count >= 2, mode != .new else {
                 hits = []
+                searched = q
                 return
             }
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
             let found = await ws.search(q)
-            if !Task.isCancelled { hits = found }
+            if !Task.isCancelled {
+                hits = found
+                searched = q
+            }
         }
     }
 
@@ -102,10 +116,10 @@ struct PaletteView: View {
                                 .padding(.bottom, 2)
                         }
                         Button {
-                            sel = i
+                            sel = row.id
                             open(rows)
                         } label: {
-                            rowView(row, selected: i == sel)
+                            rowView(row, selected: row.id == sel || sel == nil && i == 0)
                         }
                         .buttonStyle(.plain)
                         .id(row.id)
@@ -115,7 +129,7 @@ struct PaletteView: View {
             }
             .frame(maxHeight: 380)
             .onChange(of: sel) {
-                if rows.indices.contains(sel) { proxy.scrollTo(rows[sel].id) }
+                if let sel { proxy.scrollTo(sel) }
             }
         }
     }
@@ -242,9 +256,21 @@ struct PaletteView: View {
 
     // MARK: Actions
 
-    private func move(_ d: Int, _ count: Int) {
-        guard count > 0 else { return }
-        sel = min(max(sel + d, 0), count - 1)
+    private func move(_ d: Int, _ rows: [Row]) {
+        guard !rows.isEmpty else { return }
+        let i = rows.firstIndex { $0.id == sel } ?? 0
+        sel = rows[min(max(i + d, 0), rows.count - 1)].id
+    }
+
+    /// searching: the lines for the words typed are not in yet.
+    private var searching: Bool { mode != .new && searched != query.trimmingCharacters(in: .whitespaces) }
+
+    /// chosen is the row Return opens: the one the arrows chose, else the first; nil while a
+    /// search still runs that can put a match before it.
+    nonisolated static func chosen(_ rows: [Row], sel: String?, searching: Bool) -> Row? {
+        if let r = rows.first(where: { $0.id == sel }) { return r }
+        guard let first = rows.first, first.kind == .title || !searching else { return nil }
+        return first
     }
 
     private func open(_ rows: [Row]) {
@@ -254,8 +280,10 @@ struct PaletteView: View {
             Task { await ws.create(title, in: ws.newFolder) }
             return
         }
-        guard rows.indices.contains(sel) else { return }
-        let row = rows[sel]
+        guard let row = Self.chosen(rows, sel: sel, searching: searching) else {
+            waiting = searching // it opens once the search is done
+            return
+        }
         close()
         if row.kind == .create {
             let title = query.trimmingCharacters(in: .whitespaces)

@@ -1,37 +1,62 @@
 import SwiftUI
 
-/// SyncBadgeView is the sync state as glyph and word; a click syncs now.
+/// SyncBadgeView is the sync state as glyph and word, with why under it when sync needs looking
+/// at; a click syncs now.
 struct SyncBadgeView: View {
     @Environment(Workspace.self) private var ws
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hover = false
+    #if os(macOS)
+    private static let height: CGFloat = 24
+    private let glyph = Font.system(size: 10)
+    #else
+    private static let height: CGFloat = 44 // for a finger
+    private let glyph = Brand.text(13)
+    #endif
     private static let spinner = ["◐", "◓", "◑", "◒"]
 
     var body: some View {
         TimelineView(.periodic(from: Badge.launched, by: ws.syncing ? 0.15 : 30)) { ctx in
             let b = Badge.of(ws.status, syncing: ws.syncing, now: ctx.date)
             let frame = Int(ctx.date.timeIntervalSinceReferenceDate / 0.15) % Self.spinner.count
+            let looks = b.tone == .warn || b.tone == .alert
             Button {
                 Task { await ws.syncNow() }
             } label: {
-                HStack(spacing: 6) {
-                    Text(ws.syncing ? Self.spinner[frame] : b.glyph)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Brand.tone(b.tone))
-                    Text(b.word)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Brand.muted)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        (ws.syncing && !reduceMotion ? Text(Self.spinner[frame]) : b.mark)
+                            .font(looks ? Brand.text(13, .bold) : glyph)
+                            .foregroundStyle(Brand.tone(b.tone))
+                        Text(b.word)
+                            .font(Brand.text(12, looks ? .semibold : .regular))
+                            .foregroundStyle(looks ? Brand.tone(b.tone) : Brand.muted)
+                    }
+                    if !b.reason.isEmpty {
+                        Text(b.reason)
+                            .font(Brand.text(11))
+                            .foregroundStyle(Brand.muted)
+                            .lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, 6)
-                .frame(height: 24)
+                .padding(.vertical, 2)
+                .frame(minHeight: Self.height)
                 .background(hover ? Brand.sunk : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .onHover { hover = $0 }
             .help(b.detail.isEmpty ? "Sync now  ⌥⌘S" : b.detail + ". Click to sync now  ⌥⌘S")
-            .accessibilityLabel("Sync state: \(b.word). Sync now")
+            .accessibilityLabel("Sync state: \(b.word)\(b.reason.isEmpty ? "" : ", " + b.reason). Sync now")
         }
     }
+}
+
+extension Badge {
+    /// mark is the glyph as it is drawn: the dashed ring of offline as a symbol, since the
+    /// system's face draws ◌ too faintly to see.
+    var mark: Text { glyph == "◌" ? Text(Image(systemName: "circle.dashed")) : Text(glyph) }
 }
 
 extension Brand {

@@ -1,28 +1,19 @@
 import SwiftUI
 
 /// NoteView is the right column: where the note is, the note, and a quiet line at the bottom for
-/// the word count and messages.
+/// the word count.
 struct NoteView: View {
     @Environment(Workspace.self) private var ws
 
     var body: some View {
         VStack(spacing: 0) {
+            if ws.gone { GoneBar() }
             if ws.finding { FindBar() } // Edit › Find in Note (⌘F)
             ZStack(alignment: .bottom) {
                 if let editor = ws.editor {
                     EditorView(editor: editor)
                 }
                 HStack(alignment: .bottom) {
-                    if !ws.flash.isEmpty {
-                        Text(ws.flash)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Brand.ink)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Brand.surface, in: Capsule())
-                            .overlay(Capsule().stroke(Brand.line))
-                            .transition(.opacity)
-                    }
                     Spacer()
                     if let n = ws.note {
                         Text(status(n))
@@ -36,11 +27,11 @@ struct NoteView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 10)
-                .animation(.easeOut(duration: 0.2), value: ws.flash)
             }
         }
         .background(Brand.ground)
-        .navigationTitle("")
+        .navigationTitle(ws.note.map { ws.title($0.path) } ?? "nt") // for the Window menu, Mission Control and VoiceOver
+        .toolbar(removing: .title) // the breadcrumb shows it
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {

@@ -47,6 +47,10 @@ struct TodosView: View {
         #endif
     }
 
+    /// large: the system's text is at an accessibility size, where a row's parts go under each other.
+    @Environment(\.dynamicTypeSize) private var type
+    private var large: Bool { type.isAccessibilitySize }
+
     enum Field: Hashable { case add, list, due }
 
     /// shown is the list on screen: as it stood at the first tick while ticks settle, so a row
@@ -64,84 +68,89 @@ struct TodosView: View {
     var body: some View {
         let open = shown.filter { !$0.done }
         let done = shown.filter(\.done)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ViewTitle(text: "Todos", below: 4)
-                summary(open)
-                    .padding(.bottom, 22)
-                addField
-                    .padding(.bottom, 18)
-                if open.isEmpty {
-                    Text(query.isEmpty ? "Nothing open. Add a todo above, or write - [ ] in a todo.md or a note with todos: true." : "No open todo matches.")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Brand.muted)
-                        .padding(.horizontal, 10)
-                }
-                ForEach(entries(open)) { e in
-                    switch e {
-                    case .todo(let t): row(t, from: t.pinned)
-                    case .head(_, let name):
-                        Text(name)
-                            .font(.system(size: 12, weight: .semibold))
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ViewTitle(text: "Todos", below: 4)
+                    summary(open)
+                        .padding(.bottom, 22)
+                    addField
+                        .padding(.bottom, 18)
+                    if open.isEmpty {
+                        Text(query.isEmpty ? "Nothing open. Add a todo above, or write - [ ] in a todo.md or a note with todos: true." : "No open todo matches.")
+                            .font(Brand.text(14))
                             .foregroundStyle(Brand.muted)
-                            .lineLimit(1)
-                            .truncationMode(.head)
                             .padding(.horizontal, 10)
-                            .padding(.top, 22)
-                            .padding(.bottom, 6)
-                            .accessibilityAddTraits(.isHeader)
-                    case .gap:
-                        Color.clear.frame(height: 12).accessibilityHidden(true)
                     }
-                }
-                if !done.isEmpty {
-                    Button {
-                        showDone.toggle()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: showDone ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .bold))
-                            Text("Done").fontWeight(.semibold)
-                            Text("\(done.count)").font(Brand.mono(11))
+                    ForEach(entries(open)) { e in
+                        switch e {
+                        case .todo(let t): row(t, from: t.pinned)
+                        case .head(_, let name):
+                            Text(name)
+                                .font(Brand.text(12, .semibold))
+                                .foregroundStyle(Brand.muted)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 22)
+                                .padding(.bottom, 6)
+                                .accessibilityAddTraits(.isHeader)
+                        case .gap:
+                            Color.clear.frame(height: 12).accessibilityHidden(true)
                         }
-                        .font(.system(size: 12))
-                        .foregroundStyle(Brand.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 26)
-                    .padding(.bottom, 6)
-                    .accessibilityValue(showDone ? "shown" : "hidden")
-                    if showDone {
-                        ForEach(done) { row($0, from: true) }
+                    if !done.isEmpty {
+                        Button {
+                            showDone.toggle()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: showDone ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text("Done").fontWeight(.semibold)
+                                Text("\(done.count)").font(Brand.mono(11))
+                            }
+                            .font(Brand.text(12))
+                            .foregroundStyle(Brand.muted)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 26)
+                        .padding(.bottom, 6)
+                        .accessibilityValue(showDone ? "shown" : "hidden")
+                        if showDone {
+                            ForEach(done) { row($0, from: true) }
+                        }
                     }
                 }
+                .frame(maxWidth: 640, alignment: .leading)
+                .viewInsets(bottom: 96)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 640, alignment: .leading)
-            .viewInsets(bottom: 96)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Brand.ground)
-        .focusable()
-        .focused($focus, equals: .list)
-        .focusEffectDisabled()
-        .onKeyPress(.downArrow) { move(1, open + (showDone ? done : [])); return .handled }
-        .onKeyPress(.upArrow) { move(-1, open + (showDone ? done : [])); return .handled }
-        .onKeyPress(.space) { act { tick($0) } }
-        .onKeyPress(.return) { act { t in ws.go(t.rel, line: t.line) } }
-        .onKeyPress("d") { act { t in startDue(t) } }
-        .onKeyPress("i") { act { t in start(t) } }
-        .viewToolbar("Todos", search: false)
-        .searchable(text: $query, placement: searchPlacement, prompt: "Search todos")
-        .searchFocused($searching)
-        .onChange(of: query) { selected = nil }
-        .onChange(of: ws.todoSearch) {
-            if ws.todoSearch {
-                searching = true
-                ws.todoSearch = false
+            .background(Brand.ground)
+            .focusable()
+            .focused($focus, equals: .list)
+            .focusEffectDisabled()
+            .onKeyPress(.downArrow) { move(1, open + (showDone ? done : []), proxy); return .handled }
+            .onKeyPress(.upArrow) { move(-1, open + (showDone ? done : []), proxy); return .handled }
+            .onKeyPress(.space) { act { tick($0) } }
+            .onKeyPress(.return) { act { t in ws.go(t.rel, line: t.line) } }
+            .onKeyPress("d") { act { t in startDue(t) } }
+            .onKeyPress("i") { act { t in start(t) } }
+            .viewToolbar("Todos", search: false)
+            .searchable(text: $query, placement: searchPlacement, prompt: "Search todos")
+            .searchFocused($searching)
+            .onChange(of: query) { selected = nil }
+            .onChange(of: ws.todoSearch) {
+                if ws.todoSearch {
+                    searching = true
+                    ws.todoSearch = false
+                }
             }
+            #if os(macOS)
+            .onAppear { focus = .list } // the arrows move at once, as in Calendar
+            #endif
         }
     }
 
@@ -172,11 +181,12 @@ struct TodosView: View {
             s += l
         }
         s += AttributedString(" · ")
-        return HStack(spacing: 0) {
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             Text(s)
             scopeMenu
         }
-        .font(.system(size: 13))
+        .font(Brand.text(13))
         .foregroundStyle(Brand.muted)
     }
 
@@ -216,15 +226,18 @@ struct TodosView: View {
     }
 
     private var addField: some View {
-        HStack(spacing: 10) {
-            Text("+")
-                .font(.system(size: 15))
-                .foregroundStyle(Brand.muted)
-                .frame(width: 20)
-                .accessibilityHidden(true)
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            if !large {
+                Text("+")
+                    .font(Brand.text(15))
+                    .foregroundStyle(Brand.muted)
+                    .frame(minWidth: 20)
+                    .accessibilityHidden(true)
+            }
             TextField("Add a todo, e.g. Renew the certificate due:fri", text: $newText)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(Brand.text(15))
                 .focused($focus, equals: .add)
                 .onSubmit(add)
                 .accessibilityLabel("New todo")
@@ -248,12 +261,12 @@ struct TodosView: View {
             .buttonStyle(.plain)
             #endif
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 260, alignment: .trailing)
+            .frame(maxWidth: large ? .infinity : 260, alignment: large ? .leading : .trailing)
             .help("Where the todo goes: another list or section, or a new section")
             .accessibilityLabel("The todo goes to \(target.name)")
         }
         .padding(.horizontal, 12)
-        .frame(height: 40)
+        .frame(minHeight: compact ? 44 : 40)
         .background(Brand.sunk, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Brand.line))
     }
@@ -327,9 +340,9 @@ struct TodosView: View {
                 tick(t)
             } label: {
                 Text(done ? "✓" : t.inProgress ? "◐" : "○")
-                    .font(.system(size: 16))
+                    .font(Brand.text(16))
                     .foregroundStyle(done ? Brand.ok : t.inProgress ? Brand.accent : Brand.muted)
-                    .frame(width: 20)
+                    .frame(minWidth: 20)
                     .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? false : done) { glyph, scale in
                         glyph.scaleEffect(scale)
                     } keyframes: { _ in
@@ -338,24 +351,26 @@ struct TodosView: View {
                             SpringKeyframe(1.0, duration: 0.24, spring: .bouncy)
                         }
                     }
+                    .touchTarget(12)
             }
             .buttonStyle(.plain)
             .help(done ? "Open it again" : "Mark it done")
             .accessibilityLabel(done ? "Done; open it again" : t.inProgress ? "In progress; mark it done" : "Open; mark it done")
             let text = Text(t.text)
-                .font(.system(size: 15))
+                .font(Brand.text(15))
                 .foregroundStyle(done ? Brand.muted : Brand.ink)
-                .lineLimit(2)
+                .lineLimit(large ? nil : 2)
             let from = Button(t.from(note(t))) { ws.go(t.rel, line: t.line) }
                 .buttonStyle(.plain)
-                .font(.system(size: compact ? 13 : 12))
+                .font(Brand.text(compact ? 13 : 12))
                 .foregroundStyle(Brand.muted)
                 .lineLimit(1)
                 .help("Open \(t.rel) at the todo")
-            if compact, showFrom {
+            if compact || large, showFrom || large {
                 VStack(alignment: .leading, spacing: 2) {
                     text
-                    from
+                    if showFrom { from }
+                    if large, editingDue != t.id, !t.when.isEmpty { due(t) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -370,16 +385,15 @@ struct TodosView: View {
                     .focused($focus, equals: .due)
                     .onSubmit { setDue(t) }
                     .onKeyPress(.escape) { editingDue = nil; focus = .list; return .handled }
-            } else {
-                Text(t.when)
-                    .font(Brand.mono(12))
-                    .foregroundStyle(t.late ? Brand.warn : Brand.muted)
+            } else if !large {
+                due(t)
                     .fixedSize()
                     .frame(minWidth: 64, alignment: .trailing)
             }
         }
         .padding(.horizontal, 10)
-        .frame(minHeight: compact && showFrom ? 52 : 40)
+        .padding(.vertical, large ? 6 : 0)
+        .frame(minHeight: compact ? showFrom ? 52 : 44 : 40)
         .background(isSelected ? Brand.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .leading) {
             if isSelected {
@@ -407,6 +421,12 @@ struct TodosView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel([t.text, t.when, source(t)].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    private func due(_ t: Todo) -> some View {
+        Text(t.when)
+            .font(Brand.mono(12))
+            .foregroundStyle(t.late ? Brand.warn : Brand.muted)
     }
 
     /// source is where a todo is: a todo list by its path, any other note by its title.
@@ -469,10 +489,12 @@ struct TodosView: View {
         }
     }
 
-    private func move(_ d: Int, _ rows: [Todo]) {
+    private func move(_ d: Int, _ rows: [Todo], _ list: ScrollViewProxy) {
         guard !rows.isEmpty else { return }
         let i = rows.firstIndex { $0.id == selected } ?? (d > 0 ? -1 : rows.count)
-        selected = rows[min(max(i + d, 0), rows.count - 1)].id
+        let id = rows[min(max(i + d, 0), rows.count - 1)].id
+        selected = id
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { list.scrollTo(id) }
     }
 
     /// act runs f on the selected todo.
@@ -529,11 +551,12 @@ extension View {
         // no bar behind the toolbar: the views sit on ground under it, as the note does
         scrollEdgeEffectHidden(true, for: .top)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-            .navigationTitle("")
+            .navigationTitle(title) // for the Window menu, Mission Control and VoiceOver
+            .toolbar(removing: .title)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     Text(title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(Brand.text(13, .medium))
                         .foregroundStyle(Brand.ink)
                         .padding(.horizontal, 6)
                 }
@@ -583,7 +606,7 @@ struct ViewTitle: View {
     var body: some View {
         #if os(macOS)
         Text(text)
-            .font(.system(size: 28, weight: .semibold))
+            .font(Brand.text(28, .semibold))
             .kerning(-0.3)
             .foregroundStyle(Brand.ink)
             .padding(.bottom, below)

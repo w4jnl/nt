@@ -14,12 +14,12 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ViewTitle(text: "Agents", below: 4)
                 Text(summary(today))
-                    .font(.system(size: 13))
+                    .font(Brand.text(13))
                     .foregroundStyle(Brand.muted)
                     .padding(.bottom, 26)
                 if days.isEmpty {
                     Text("No agent sessions yet. flok reports Claude Code's and Copilot CLI's, with its [notes] on.")
-                        .font(.system(size: 14))
+                        .font(Brand.text(14))
                         .foregroundStyle(Brand.muted)
                 }
                 ForEach(days, id: \.self) { day in
@@ -55,7 +55,7 @@ struct AgentsView: View {
         let has = ws.index?.notes.contains { $0.path == digest } ?? false
         HStack(spacing: 8) {
             Text(word)
-                .font(.system(size: 12, weight: .semibold))
+                .font(Brand.text(12, .semibold))
                 .foregroundStyle(Brand.muted)
             if has {
                 Button("digest") { ws.go(digest) }
@@ -75,7 +75,7 @@ struct WeeklyEmptyView: View {
         VStack(alignment: .leading, spacing: 8) {
             ViewTitle(text: "Weekly")
             Text("No weekly digest yet. The machine with weekly = true writes one when it syncs: nt config set weekly true on one machine.")
-                .font(.system(size: 14))
+                .font(Brand.text(14))
                 .foregroundStyle(Brand.muted)
                 .textSelection(.enabled)
         }

@@ -141,6 +141,43 @@ private func index() throws -> RepoIndex {
         #expect(Badge.of(st("error"), syncing: false, now: now).word == "sync error")
         #expect(Badge.of(st("synced", age: 3 * 3600), syncing: false, now: now).detail == "3h ago")
     }
+
+    @Test func badgesSayWhyAndSinceWhen() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func badge(_ s: String, _ message: String? = nil, days: Double? = nil) -> Badge {
+            Badge.of(SyncStatus(state: s, message: message, at: now, lastSynced: days.map { now.addingTimeInterval(-$0 * 86400) }), syncing: false, now: now)
+        }
+        let waiting = badge("waiting", "waiting for the editor to close before merging")
+        #expect(waiting.word == "waiting" && waiting.tone == .muted && waiting.reason.isEmpty, "calm: nothing to do")
+        let auth = badge("auth", "the remote does not let this machine in: no")
+        #expect(auth.word == "key refused" && auth.glyph == "◆" && auth.tone == .alert)
+        #expect(auth.reason == "the remote does not let this machine in: no")
+        #expect(badge("offline", "offline: no route to host", days: 0.5).reason == "no route to host", "the word is said once")
+        #expect(badge("offline", "offline: no route to host", days: 3).reason == "last synced 3d ago · no route to host")
+        #expect(badge("unpushed", days: 3).reason == "last synced 3d ago")
+        #expect(badge("synced", days: 3).reason.isEmpty)
+        let st = SyncStatus.decode(Data(#"{"state":"waiting","at":"2026-10-27T09:12:00Z","last_synced":"2026-10-20T09:12:00.5Z"}"#.utf8))
+        #expect(st?.lastSynced == ISO8601DateFormatter().date(from: "2026-10-20T09:12:00Z"))
+    }
+
+    @Test @MainActor func aRefusedKeyNeedsThePerson() {
+        let ws = Workspace(nt: nil)
+        for (state, needs) in [("auth", true), ("error", true), ("conflict", true), ("waiting", false), ("offline", false)] {
+            ws.status = SyncStatus(state: state, at: .now)
+            #expect(ws.needsYou == needs, "\(state)")
+        }
+    }
+
+    @Test @MainActor func whatWentWrongStaysUntilItIsPutRight() async {
+        let ws = Workspace(nt: nil)
+        ws.fail("NAS is not saved", about: .save)
+        ws.say("Deleted Disks")
+        #expect(ws.trouble?.text == "NAS is not saved" && ws.flash == "Deleted Disks")
+        ws.settled(.sync)
+        #expect(ws.trouble != nil)
+        ws.settled(.save)
+        #expect(ws.trouble == nil)
+    }
 }
 
 @Suite struct FuzzyTests {
@@ -161,6 +198,24 @@ private func index() throws -> RepoIndex {
 }
 
 @Suite struct LinkTests {
+    @Test func aClickOpensPicturesAndTextAndNoPrograms() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "nt-links-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (name, opens) in [("a.png", true), ("a.HEIC", true), ("a.pdf", true), ("a.mp3", true), ("a.mov", true), ("a.txt", true),
+                              ("a.command", false), ("a.sh", false), ("a.app", false), ("a.terminal", false), ("a.webloc", false),
+                              ("a.html", false), ("a.svg", false), ("a.pkg", false), ("a", false)] {
+            let u = dir.appending(path: name)
+            try Data().write(to: u)
+            #expect(Links.opens(u) == opens, "\(name)")
+        }
+        // a link is what it points at, and a folder is no picture
+        try FileManager.default.createSymbolicLink(at: dir.appending(path: "b.png"), withDestinationURL: dir.appending(path: "a.command"))
+        #expect(!Links.opens(dir.appending(path: "b.png")))
+        try FileManager.default.createDirectory(at: dir.appending(path: "c.png"), withIntermediateDirectories: true)
+        #expect(!Links.opens(dir.appending(path: "c.png")))
+    }
+
     @Test func resolvesAgainstTheNote() {
         #expect(Links.resolve(from: "daily/2026/2026-10-27.md", "../../homelab/a%20b.md#setup") == "homelab/a b.md")
         #expect(Links.resolve(from: "n.md", "<my note.md>") == "my note.md")

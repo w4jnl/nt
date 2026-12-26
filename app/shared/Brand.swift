@@ -66,8 +66,37 @@ enum Brand {
     }
     #endif
 
-    /// JetBrains Mono at a fixed size, for dates, times, paths and keys; the system's monospaced
-    /// face when the bundled one is missing.
+    /// text is the system's face at size on the Mac, and on iPhone and iPad in the text style
+    /// nearest to it, so it follows the system's text size.
+    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        #if os(macOS)
+        .system(size: size, weight: weight)
+        #else
+        .system(style(size), weight: weight)
+        #endif
+    }
+
+    #if !os(macOS)
+    /// style is the text style whose standard size is nearest to size.
+    nonisolated static func style(_ size: CGFloat) -> Font.TextStyle {
+        switch size {
+        case ..<11.5: .caption2 // 11
+        case ..<12.5: .caption // 12
+        case ..<14: .footnote // 13
+        case ..<15.5: .subheadline // 15
+        case ..<16.5: .callout // 16
+        case ..<18.5: .body // 17
+        case ..<21: .title3 // 20
+        case ..<25: .title2 // 22
+        case ..<31: .title // 28
+        default: .largeTitle // 34
+        }
+    }
+    #endif
+
+    /// JetBrains Mono, for dates, times, paths and keys: at a fixed size on the Mac, and on iPhone
+    /// and iPad following the system's text size; the system's monospaced face when the bundled
+    /// one is missing.
     static func mono(_ size: CGFloat, bold: Bool = false) -> Font {
         _ = fontsRegistered
         let name = bold ? "JetBrainsMono-Bold" : "JetBrainsMono-Regular"
@@ -77,7 +106,11 @@ enum Brand {
         let have = UIFont(name: name, size: size) != nil
         #endif
         if have {
+            #if os(macOS)
             return .custom(name, fixedSize: size)
+            #else
+            return .custom(name, size: size, relativeTo: style(size))
+            #endif
         }
         return .system(size: size, weight: bold ? .bold : .regular, design: .monospaced)
     }
