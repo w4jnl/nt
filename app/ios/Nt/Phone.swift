@@ -4,6 +4,7 @@
 import BackgroundTasks
 import Foundation
 import Observation
+import Synchronization
 import UIKit
 
 @MainActor @Observable
@@ -29,6 +30,7 @@ final class Phone {
         host = UserDefaults.standard.string(forKey: "host") ?? "iphone"
         key = DeployKey.load()
         cloned = place.cloned
+        try? FileManager.default.removeItem(at: LibGit.partial(place.notes)) // a clone cut off
     }
 
     /// hostOK is a name nt can put in file names: lowercase letters, digits and hyphens.
@@ -53,13 +55,18 @@ final class Phone {
 
     private var gitRemote: Remote { Remote(comment: "nt@\(host)", knownHosts: place.knownHosts) }
 
-    /// clone clones the notes into the app's folder and opens them.
+    /// clone clones the notes into the app's folder and opens them, in a background task: the
+    /// person may be on GitHub's page for the key meanwhile.
     func clone() async {
         let url = remote.trimmingCharacters(in: .whitespaces)
         let (dest, r, place, host) = (self.place.notes, gitRemote, self.place, self.host)
         cloning = true
         problem = nil
-        defer { cloning = false }
+        let box = begin("nt clone")
+        defer {
+            cloning = false
+            end(box)
+        }
         do {
             try await background {
                 try place.configure(host: host)
@@ -153,19 +160,26 @@ extension Phone {
 
     /// whileAway does work in a background task, so iOS lets it finish with the app off screen.
     private func whileAway(_ work: @escaping @MainActor () async -> Void) {
-        let app = UIApplication.shared
-        let box = TaskBox()
-        box.id = app.beginBackgroundTask(withName: "nt sync") {
-            MainActor.assumeIsolated {
-                app.endBackgroundTask(box.id)
-                box.id = .invalid
-            }
-        }
+        let box = begin("nt sync")
         Task {
             await work()
-            if box.id != .invalid { app.endBackgroundTask(box.id) }
-            box.id = .invalid
+            end(box)
         }
+    }
+
+    /// begin asks iOS for time to finish with the app off screen, until end or until iOS takes
+    /// it back.
+    private func begin(_ name: String) -> TaskBox {
+        let box = TaskBox()
+        box.id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            MainActor.assumeIsolated { self.end(box) }
+        }
+        return box
+    }
+
+    private func end(_ box: TaskBox) {
+        if box.id != .invalid { UIApplication.shared.endBackgroundTask(box.id) }
+        box.id = .invalid
     }
 
     /// back syncs as the app comes to the front again.
@@ -175,15 +189,17 @@ extension Phone {
     }
 
     /// refresh is a background refresh iOS granted: nt starts on the clone if it has not, and
-    /// syncs.
+    /// syncs. When iOS takes the time back the task ends at once, since a sync waiting on the
+    /// network cannot be cancelled; what it was doing is recovered at the next start.
     func refresh(_ task: BGAppRefreshTask) {
         scheduleRefresh()
         nonisolated(unsafe) let t = task
-        let work = Task {
+        let done = Once()
+        t.expirationHandler = { @Sendable in done.run { t.setTaskCompleted(success: false) } }
+        Task {
             await open()
-            t.setTaskCompleted(success: !Task.isCancelled)
+            done.run { t.setTaskCompleted(success: true) }
         }
-        t.expirationHandler = { work.cancel() }
     }
 
     /// scheduleRefresh asks iOS for a background refresh in a quarter of an hour at the soonest;
@@ -199,6 +215,19 @@ extension Phone {
 @MainActor
 private final class TaskBox {
     var id = UIBackgroundTaskIdentifier.invalid
+}
+
+/// Once does one thing once, whoever comes first.
+final class Once: Sendable {
+    private let ran = Mutex(false)
+
+    func run(_ work: () -> Void) {
+        let first = ran.withLock { was in
+            defer { was = true }
+            return !was
+        }
+        if first { work() }
+    }
 }
 
 /// background runs work off the main thread: libgit2 blocks while it talks to the remote.

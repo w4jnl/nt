@@ -2,11 +2,13 @@
 // command line the Mac runs. nt's Go code (NtCore) asks for it through mobile.Git; the Git
 // interface in internal/gitsync/git.go says what each call does. The policy stays in Go: this
 // only does what it is asked. Lists cross to Go as NUL-separated strings. A fetch or push that
-// cannot reach the remote, or whose key the remote refuses, fails with a message that starts
-// "offline: "; a push the remote turns down as behind it, "rejected: ".
+// cannot reach the remote fails with a message that starts "offline: ", one whose key the remote
+// refuses or whose host key is not trusted "auth: "; a push the remote turns down as behind it,
+// "rejected: ".
 import Clibgit2
 import Foundation
 import NtCore
+import Synchronization
 
 final class LibGit: NSObject, MobileGitProtocol, Sendable {
     /// root is the clone's worktree.
@@ -15,6 +17,9 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
     /// host in nt's commit messages.
     let author: String
     let remote: Remote
+    /// walked is the history as last read and the commit it was read from: nt asks for it after
+    /// every write, and only a commit or a merge changes it.
+    private let walked = Mutex<(head: String, entries: String)?>(nil)
 
     init(root: URL, author: String, remote: Remote) {
         _ = Self.started
@@ -23,7 +28,16 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
         self.remote = remote
     }
 
-    private static let started: Bool = git_libgit2_init() > 0
+    /// started is libgit2 ready, with a limit on how long it waits for a silent remote: 10 s to
+    /// connect and 30 s for an answer, in place of forever.
+    private static let started: Bool = {
+        guard git_libgit2_init() > 0 else { return false }
+        return wait(connect: 10, answer: 30)
+    }()
+
+    /// wait sets libgit2's limits, in seconds.
+    @discardableResult
+    static func wait(connect: Int32, answer: Int32) -> Bool { nt_git_timeouts(connect * 1000, answer * 1000) == 0 }
 
     // MARK: Refs
 
@@ -65,29 +79,41 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
         }) ?? false
     }
 
-    func count(_ rng: String?) -> Int {
-        (try? with { repo in
+    func count(_ rng: String?, ret0_: UnsafeMutablePointer<Int>?) throws {
+        ret0_?.pointee = try count(rng ?? "")
+    }
+
+    func count(_ rng: String) throws -> Int {
+        try with { repo in
             var walk: OpaquePointer?
-            guard git_revwalk_new(&walk, repo) == 0 else { return 0 }
+            try check(git_revwalk_new(&walk, repo), "count \(rng)")
             defer { git_revwalk_free(walk) }
-            let r = rng ?? ""
-            guard (r.contains("..") ? git_revwalk_push_range(walk, r) : git_revwalk_push_ref(walk, r)) == 0 else { return 0 }
+            try check(rng.contains("..") ? git_revwalk_push_range(walk, rng) : git_revwalk_push_ref(walk, rng), "count \(rng)")
             var n = 0
             var id = git_oid()
-            while git_revwalk_next(&id, walk) == 0 { n += 1 }
+            var code = git_revwalk_next(&id, walk)
+            while code == 0 {
+                n += 1
+                code = git_revwalk_next(&id, walk)
+            }
+            if code != GIT_ITEROVER.rawValue { try check(code, "count \(rng)") }
             return n
-        }) ?? 0
+        }
     }
 
     /// history is every commit but the merges, newest first, as nt reads it: the commit's time
     /// and summary on one line, then the paths it changed, entries separated by NUL.
     func history(_ err: NSErrorPointer) -> String {
         answer(err) { repo in
+            var at = git_oid()
+            guard git_reference_name_to_id(&at, repo, "HEAD") == 0 else { return "" } // no commit yet
+            let head = Self.hex(at)
+            if let w = walked.withLock({ $0 }), w.head == head { return w.entries }
             var walk: OpaquePointer?
             try check(git_revwalk_new(&walk, repo), "walk the history")
             defer { git_revwalk_free(walk) }
             git_revwalk_sorting(walk, GIT_SORT_TOPOLOGICAL.rawValue | GIT_SORT_TIME.rawValue) // children before parents, as git log orders them
-            guard git_revwalk_push_head(walk) == 0 else { return "" } // no commit yet
+            try check(git_revwalk_push(walk, &at), "walk the history")
             var entries: [String] = []
             var id = git_oid()
             while git_revwalk_next(&id, walk) == 0 {
@@ -115,7 +141,9 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
                 }
                 entries.append(lines.joined(separator: "\n"))
             }
-            return entries.joined(separator: "\0")
+            let all = entries.joined(separator: "\0")
+            walked.withLock { $0 = (head, all) }
+            return all
         }
     }
 
@@ -238,6 +266,51 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
 
     // MARK: Merging
 
+    /// recover clears what a git call cut off by iOS left in the clone, before nt touches it.
+    /// Call it with no other git call running: the app is the clone's only user, so a lock file
+    /// is always one of a process that is gone.
+    ///
+    /// git_merge takes index.lock, writes MERGE_HEAD and only then checks the merge out. With
+    /// both there the files on disk are part HEAD's and part the merge's, perhaps one of them cut
+    /// short, and committing them would undo the remote's changes. nt commits everything before
+    /// it merges, so HEAD has all that is this phone's: the files go back to it and the next sync
+    /// merges again. MERGE_HEAD alone is a merge checked out in full, which nt's sync finishes.
+    func recover() throws {
+        try with { repo in
+            let fm = FileManager.default
+            let git = gitDir(repo)
+            let merging = mergeHeads(repo)
+            let cut = fm.fileExists(atPath: git.appending(path: "index.lock").path)
+            var locks = (try fm.contentsOfDirectory(at: git, includingPropertiesForKeys: nil)).filter { !$0.lastPathComponent.hasPrefix("nt") }
+            if let refs = fm.enumerator(at: git.appending(path: "refs"), includingPropertiesForKeys: nil) {
+                locks += refs.compactMap { $0 as? URL }
+            }
+            for l in locks where l.pathExtension == "lock" { try fm.removeItem(at: l) }
+
+            guard cut, let theirs = merging.first else { return }
+            // a file the merge was adding is in its tree and not in HEAD's: untracked now
+            let c = try lookup(repo, theirs)
+            defer { git_commit_free(c) }
+            var tree: OpaquePointer?
+            try check(git_commit_tree(&tree, c), "the interrupted merge")
+            defer { git_tree_free(tree) }
+            var head: OpaquePointer?
+            try check(git_revparse_single(&head, repo, "HEAD"), "HEAD")
+            defer { git_object_free(head) }
+            var opts = git_checkout_options()
+            git_checkout_options_init(&opts, UInt32(GIT_CHECKOUT_OPTIONS_VERSION))
+            opts.checkout_strategy = GIT_CHECKOUT_FORCE.rawValue
+            try check(git_reset(repo, head, GIT_RESET_HARD, &opts), "undo the interrupted merge")
+            for f in try changes(repo) where f.flags & GIT_STATUS_WT_NEW.rawValue != 0 {
+                var e: OpaquePointer?
+                guard git_tree_entry_bypath(&e, tree, f.path) == 0 else { continue }
+                git_tree_entry_free(e)
+                try fm.removeItem(at: root.appending(path: f.path))
+            }
+            try check(git_repository_state_cleanup(repo), "undo the interrupted merge")
+        }
+    }
+
     func merge(_ branch: String?) throws {
         let b = branch ?? ""
         let made = try with { repo -> Bool in
@@ -348,20 +421,31 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
         }
     }
 
-    /// clone clones url into dir over ssh, with remote's key and trusted hosts. A clone that
-    /// fails leaves nothing behind, and says why without sync's "offline: ".
+    /// partial is where clone works before dir is whole.
+    static func partial(_ dir: URL) -> URL { dir.deletingLastPathComponent().appending(path: dir.lastPathComponent + ".partial") }
+
+    /// clone clones url into dir over ssh, with remote's key and trusted hosts. It clones beside
+    /// dir and moves the clone there once it is whole: libgit2 sets HEAD before it writes the
+    /// files, and to sync a clone cut off in between is one whose notes were deleted. A clone
+    /// that fails leaves nothing behind, and says why without sync's "offline: ".
     static func clone(_ url: String, to dir: URL, remote: Remote) throws {
         _ = started
         let t = Transfer(remote)
         var opts = git_clone_options()
         git_clone_options_init(&opts, UInt32(GIT_CLONE_OPTIONS_VERSION))
         opts.fetch_opts.callbacks = t.callbacks()
+        let fm = FileManager.default
+        let work = partial(dir)
+        if fm.fileExists(atPath: work.path) { try fm.removeItem(at: work) } // an earlier one, cut off
         var repo: OpaquePointer?
-        let code = withExtendedLifetime(t) { git_clone(&repo, url, dir.path, &opts) }
+        let code = withExtendedLifetime(t) { git_clone(&repo, url, work.path, &opts) }
         git_repository_free(repo)
-        guard code < 0 else { return }
+        guard code < 0 else {
+            rmdir(dir.path) // only when it is there and empty
+            return try fm.moveItem(at: work, to: dir)
+        }
         let why = describe(code, t)
-        try? FileManager.default.removeItem(at: dir)
+        try? fm.removeItem(at: work)
         throw failure(why.message)
     }
 
@@ -427,15 +511,17 @@ final class LibGit: NSObject, MobileGitProtocol, Sendable {
         }
     }
 
-    /// describe is a failed transfer's kind, offline or rejected or neither, and its message.
+    /// describe is a failed transfer's kind, offline, auth or rejected or none, and its message.
     private static func describe(_ code: Int32, _ t: Transfer) -> (kind: String?, message: String) {
         let message = t.problem ?? lastMessage(code)
         if code == GIT_ENONFASTFORWARD.rawValue { return ("rejected", message) }
+        // a problem is the key's or the host's: what the callbacks look at
+        if t.problem != nil || [GIT_EAUTH, GIT_ECERTIFICATE].map(\.rawValue).contains(code) { return ("auth", message) }
         let klass = git_error_last()?.pointee.klass ?? 0
-        let unreachable = [GIT_EAUTH, GIT_ECERTIFICATE, GIT_TIMEOUT].map(\.rawValue).contains(code)
+        let unreachable = code == GIT_TIMEOUT.rawValue
             // a connection refused is the operating system's error
             || [GIT_ERROR_NET, GIT_ERROR_SSH, GIT_ERROR_OS].map { Int32($0.rawValue) }.contains(klass)
-        return (t.problem != nil || unreachable ? "offline" : nil, message)
+        return (unreachable ? "offline" : nil, message)
     }
 
     /// changes are the paths that differ from HEAD, in the index or the worktree, untracked ones
