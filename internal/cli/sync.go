@@ -42,12 +42,15 @@ func runSync(args []string) int {
 		fmt.Fprintln(os.Stderr, "nt: status:", err)
 	}
 	code := 0
-	if st.State == "error" {
+	if st.State == "error" || st.State == "auth" {
 		code = 1
 	}
 	if asJSON {
 		if c := printJSON(st); c != 0 {
 			return c
+		}
+		if code != 0 { // the apps show what nt says on stderr
+			fmt.Fprintln(os.Stderr, "nt: sync:", st.Message)
 		}
 		return code
 	}
@@ -76,6 +79,8 @@ func syncState(s string) theme.State {
 		return theme.Synced
 	case "unpushed":
 		return theme.Unpushed
+	case "waiting":
+		return theme.Waiting
 	case "offline":
 		return theme.Offline
 	default:
@@ -90,6 +95,8 @@ func statusLine(st gitsync.Status, pal theme.Palette) string {
 	word := st.State
 	if st.State == "unpushed" {
 		word = fmt.Sprintf("unpushed %d", st.Ahead)
+	} else if st.State == "auth" {
+		word = "key refused"
 	}
 	head := lipgloss.NewStyle().Foreground(pal.Color(state)).Render(theme.Glyph(state, 0) + " " + word)
 	var parts []string
@@ -109,6 +116,9 @@ func statusLine(st gitsync.Status, pal theme.Palette) string {
 	}
 	if st.Message != "" && st.State != "conflict" {
 		parts = append(parts, st.Message)
+	}
+	if age, stale := st.Stale(time.Now()); stale {
+		parts = append(parts, "last synced "+plural(int(age.Hours()/24), "day")+" ago")
 	}
 	if len(parts) == 0 {
 		return head

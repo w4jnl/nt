@@ -52,14 +52,14 @@ type Options struct {
 	Digest   bool             // this machine writes the agent digests (digest = true)
 	Weekly   bool             // this machine compiles the weekly digest (weekly = true)
 	Summary  weekly.Tool      // the tool that writes this machine's weekly summaries; Name "" none
-	StateDir string           // the state folder: when a summary was last tried
+	StateDir string           // the state folder: when the notes last synced, and a summary was last tried
 	Git      Git              // the repository's plumbing; nil: git itself
 }
 
 // Status is the outcome of a run, written to status.json for doctor, the TUI and flok.
 type Status struct {
 	Repo         string    `json:"repo"`
-	State        string    `json:"state"` // synced, unpushed, offline, conflict, error, local
+	State        string    `json:"state"` // synced, unpushed, waiting, offline, auth, conflict, error, local
 	Branch       string    `json:"branch,omitempty"`
 	Ahead        int       `json:"ahead"`
 	Committed    int       `json:"committed"`               // files committed in this run
@@ -70,6 +70,16 @@ type Status struct {
 	Message      string    `json:"message,omitempty"`       // what is wrong or waiting, and what to do
 	At           time.Time `json:"at"`
 	LastSynced   time.Time `json:"last_synced,omitzero"`
+}
+
+// Stale is how long ago the notes last synced with the remote, and whether that is over a day:
+// a machine can be offline, refused or waiting for days, and its state alone looks calm.
+func (st Status) Stale(now time.Time) (time.Duration, bool) {
+	if st.LastSynced.IsZero() || st.State == "local" {
+		return 0, false
+	}
+	age := now.Sub(st.LastSynced)
+	return age, age > 24*time.Hour
 }
 
 // errStop is a repository state sync must not repair (docs/format.md §10, Stopping).
@@ -84,11 +94,17 @@ type run struct {
 	st     *Status
 	branch string
 	remote bool
+	notes  []string // failures that did not stop the run, for the message
 }
 
 // Run syncs v once and returns what happened. It does not write status.json; the caller does.
 func Run(v *vault.Vault, o Options) Status {
 	st := Status{Repo: v.Root, At: v.Now()}
+	if o.StateDir != "" { // kept until this run syncs, so its outcome can say how long it has been
+		if prev, ok := ReadStatus(o.StateDir); ok && prev.Repo == st.Repo {
+			st.LastSynced = prev.LastSynced
+		}
+	}
 	if o.Log == nil {
 		o.Log = io.Discard
 	}
@@ -141,6 +157,15 @@ func runnerLock(v *vault.Vault, wait bool) (func(), bool, error) {
 
 func (r *run) logf(format string, a ...any) { fmt.Fprintf(r.o.Log, format+"\n", a...) }
 
+// note records a failure that must not keep the notes from being committed and pushed.
+func (r *run) note(what string, err error) {
+	if err == nil {
+		return
+	}
+	r.logf("%s: %v", what, err)
+	r.notes = append(r.notes, what+": "+err.Error())
+}
+
 func (r *run) cycle() error {
 	if err := r.preflight(); err != nil {
 		return err
@@ -150,9 +175,7 @@ func (r *run) cycle() error {
 	}
 	if r.o.Digest { // before the commit, so a day's digest goes out with its reports
 		days, err := agents.Refresh(r.v)
-		if err != nil {
-			return err
-		}
+		r.note("the agent digest is not written", err)
 		for _, d := range days {
 			r.logf("digest: %s", d)
 		}
@@ -168,17 +191,13 @@ func (r *run) cycle() error {
 	}
 	if r.o.Weekly { // likewise: a week's digest goes out with the notes it is made from
 		weeks, err := weekly.Refresh(r.v, r.v.Now())
-		if err != nil {
-			return err
-		}
+		r.note("the weekly digest is not written", err)
 		for _, w := range weeks {
 			r.logf("weekly: %s", w)
 		}
 	}
 	sorted, err := r.v.SortPastLogs(r.v.Now()) // merges can leave a day's lines out of time order
-	if err != nil {
-		return err
-	}
+	r.note("the past journals are not put in time order", err)
 	for _, rel := range sorted {
 		r.logf("journal in time order: %s", rel)
 	}
@@ -191,21 +210,29 @@ func (r *run) cycle() error {
 	}
 	for attempt := 1; ; attempt++ {
 		if err := r.g.Fetch(); err != nil {
-			if errors.Is(err, ErrOffline) {
-				return r.offline(err)
-			}
-			return err
+			return r.unreached(err)
 		}
 		upstream := r.g.Upstream(r.branch)
 		if upstream {
-			if r.v.Editing() && r.behind() > 0 {
-				r.st.Message = "waiting for the editor to close before merging"
+			behind, err := r.behind()
+			if err != nil {
+				return err
+			}
+			if r.v.Editing() && behind > 0 {
+				r.st.State, r.st.Message = "waiting", "waiting for the editor to close before merging"
 				return r.finish()
 			}
 			if err := r.locked(r.merge); err != nil {
 				return err
 			}
-			if r.behind() == 0 && r.ahead() == 0 {
+			if behind, err = r.behind(); err != nil {
+				return err
+			}
+			ahead, err := r.ahead()
+			if err != nil {
+				return err
+			}
+			if behind == 0 && ahead == 0 {
 				break
 			}
 		}
@@ -214,11 +241,8 @@ func (r *run) cycle() error {
 			r.logf("pushed %s", r.branch)
 			break
 		}
-		if errors.Is(err, ErrOffline) {
-			return r.offline(err)
-		}
 		if !errors.Is(err, ErrRejected) || attempt >= 5 {
-			return err
+			return r.unreached(err)
 		}
 		pause := r.o.Retry + time.Duration(rand.Int64N(int64(r.o.Retry)))
 		r.logf("push rejected, the remote moved on; trying again in %s", pause.Round(time.Millisecond))
@@ -285,6 +309,9 @@ func (r *run) recover() error {
 
 // commit stages every change but files over MaxFile and commits them, under the lock.
 func (r *run) commit() error {
+	if err := r.guard(); err != nil {
+		return err
+	}
 	if err := r.stageAll(); err != nil {
 		return err
 	}
@@ -302,6 +329,47 @@ func (r *run) commit() error {
 	r.st.Committed += len(files)
 	r.logf("%s", msg)
 	return nil
+}
+
+// guard stops a run that would delete a large part of the notes: over 20 files and a third of
+// them, gone from the folder. A clone cut off halfway, a bad disk or a half-restored backup
+// looks just like that, and once pushed every other machine deletes them too. Files that moved
+// do not count.
+func (r *run) guard() error {
+	changed, err := r.g.Status()
+	if err != nil {
+		return err
+	}
+	tracked, err := r.g.Files()
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(tracked))
+	for _, p := range tracked {
+		known[p] = true
+	}
+	gone, added := map[string]bool{}, 0
+	for _, p := range changed {
+		if _, err := os.Lstat(r.v.Abs(p)); errors.Is(err, os.ErrNotExist) {
+			gone[p] = true
+		} else if err == nil && !known[p] && len(tracked) > 0 { // no index at all: nothing is new
+			added++
+		}
+	}
+	total := len(tracked)
+	for p := range gone {
+		if !known[p] { // its removal is staged already
+			total++
+		}
+	}
+	if lost := len(gone) - added; lost <= 20 || lost*3 <= total {
+		return nil
+	}
+	msg := fmt.Sprintf("%d of %d files are missing here, so nothing is committed or pushed. ", len(gone), total)
+	if r.o.Git != nil { // the phone, where nobody can run git
+		return errStop{msg + "Delete nt from this device, install it again and clone the notes afresh. If you meant to delete them, do it on a computer."}
+	}
+	return errStop{msg + `Put them back: git checkout HEAD -- <folder> (it undoes edits there that are not synced yet). If you meant to delete them, commit that yourself: git add -A && git commit -m "delete notes". Then sync again`}
 }
 
 // stageAll is git add -A without temp files and without files over MaxFile.
@@ -348,10 +416,11 @@ func (r *run) merge() error {
 	if err := r.commit(); err != nil {
 		return err
 	}
-	if r.behind() == 0 {
-		return nil
+	behind, err := r.behind()
+	if err != nil || behind == 0 {
+		return err
 	}
-	err := r.g.Merge(r.branch)
+	err = r.g.Merge(r.branch)
 	r.st.Merged = true
 	if err == nil {
 		r.logf("merged origin/%s", r.branch)
@@ -456,26 +525,59 @@ func ConflictName(rel, host string, t time.Time) string {
 	return dir + strings.TrimSuffix(base, ext) + ".conflict-" + host + "-" + t.Format("20060102T150405") + ext
 }
 
-func (r *run) behind() int { return r.count("HEAD..origin/" + r.branch) }
-func (r *run) ahead() int  { return r.count("origin/" + r.branch + "..HEAD") }
+func (r *run) behind() (int, error) { return r.g.Count("HEAD..origin/" + r.branch) }
+func (r *run) ahead() (int, error)  { return r.g.Count("origin/" + r.branch + "..HEAD") }
 
-func (r *run) count(rng string) int { return r.g.Count(rng) }
-
-func (r *run) offline(err error) error {
-	r.st.State, r.st.Message = "offline", "offline: "+firstLines(strings.TrimSpace(stderrOf(err)), 1)
-	r.st.Ahead = r.ahead()
+// unreached ends a run whose fetch or push did not get through: offline and a refused key are
+// states of their own, anything else is an error.
+func (r *run) unreached(err error) error {
+	switch {
+	case errors.Is(err, ErrOffline):
+		r.st.State, r.st.Message = "offline", "offline: "+firstLines(strings.TrimSpace(stderrOf(err)), 1)
+	case errors.Is(err, ErrAuth):
+		why := refusal(err)
+		if why == "" { // another Git's: its message says it
+			why = err.Error()
+		}
+		r.st.State, r.st.Message = "auth", "the remote does not let this machine in: "+strings.TrimRight(why, ".")
+		if r.o.Git == nil {
+			r.st.Message += "; check that its ssh key is loaded (ssh-add -l) and has write access to the notes repository"
+		}
+	default:
+		return err
+	}
+	r.st.Ahead, _ = r.ahead() // unknown before the first push
 	r.st.Conflicts = r.conflictCopies()
+	r.addNotes()
 	return nil
+}
+
+// addNotes puts what failed on the way into the message, after what is there.
+func (r *run) addNotes() {
+	if len(r.notes) == 0 {
+		return
+	}
+	if r.st.Message != "" {
+		r.notes = append([]string{r.st.Message}, r.notes...)
+	}
+	r.st.Message = strings.Join(r.notes, "; ")
 }
 
 // finish sets the state from where the repository stands now.
 func (r *run) finish() error {
 	r.st.Conflicts = r.conflictCopies()
-	if r.remote && r.g.Upstream(r.branch) {
-		r.st.Ahead = r.ahead()
-	} else if r.remote {
-		r.st.Ahead = r.count("HEAD")
+	if r.remote {
+		var err error
+		if r.g.Upstream(r.branch) {
+			r.st.Ahead, err = r.ahead()
+		} else {
+			r.st.Ahead, err = r.g.Count("HEAD")
+		}
+		if err != nil {
+			return err
+		}
 	}
+	waiting := r.st.State == "waiting" // commits are on the remote that are not here
 	switch {
 	case r.st.State == "local":
 	case len(r.st.Conflicts) > 0:
@@ -483,14 +585,16 @@ func (r *run) finish() error {
 		if r.st.Message == "" {
 			r.st.Message = "merge each conflict copy into its note, then delete the copy"
 		}
+	case waiting:
 	case r.st.Ahead > 0:
 		r.st.State = "unpushed"
 	default:
 		r.st.State = "synced"
 	}
-	if r.st.State == "synced" || r.st.State == "conflict" && r.st.Ahead == 0 {
+	if r.st.State == "synced" || r.st.State == "conflict" && r.st.Ahead == 0 && !waiting {
 		r.st.LastSynced = r.st.At
 	}
+	r.addNotes()
 	return nil
 }
 

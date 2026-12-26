@@ -407,7 +407,8 @@ These rules apply to every client that writes to the repository.
   - Digests, the days' and the weeks', are regenerated: the remote version is taken and the machine that writes them writes them again.
   - Journals don't conflict, because of the union rule.
 - **Large files.** Files over 20 MB are not committed. Sync reports them instead.
-- **Interrupted merges.** A client that finds an unfinished merge (`MERGE_HEAD` exists, or files are unmerged) finishes the resolution before it does anything else.
+- **Interrupted merges.** A client that finds an unfinished merge (`MERGE_HEAD` exists, or files are unmerged) finishes the resolution before it does anything else. When the merge was cut off while its files were still being written, it goes back to the last commit and merges again; it never commits half-written files.
+- **Mass deletion.** A client that finds over 20 files and a third of the notes gone from the folder, moved ones not counted, does not commit or push. It stops and reports it.
 - **Stopping.** A client that finds a rebase in progress, a detached HEAD or an unexpected branch stops and reports it. It does not repair the repository.
 
 ## 11. Ignore and attribute files
