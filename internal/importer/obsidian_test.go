@@ -214,3 +214,65 @@ func TestSplitCamel(t *testing.T) {
 		}
 	}
 }
+
+// TestImportKeepsToTheVault: a link is left behind, a file nt cannot read stops the import before
+// it writes, and a name that only looks like a date is no journal.
+func TestImportKeepsToTheVault(t *testing.T) {
+	src, v := setup(t)
+	outside := filepath.Join(t.TempDir(), "secret")
+	for p, s := range map[string]string{outside: "SECRET", filepath.Join(src, "2026-13-45.md"): "hi\n", filepath.Join(src, "true.md"): "yes\n",
+		filepath.Join(src, "Nested.md"): "````\n```\n[[Docker issue]]\n```\n````\n[[Docker issue]]\n"} {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, to := range map[string]string{"keys.md": outside, "key.txt": outside, "folder": filepath.Dir(outside)} {
+		if err := os.Symlink(to, filepath.Join(src, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Getuid() != 0 {
+		locked := filepath.Join(src, "zz.png")
+		if err := os.WriteFile(locked, []byte("x"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Obsidian(src, v, Options{}); err == nil {
+			t.Error("a file nt cannot read was passed over")
+		}
+		if des, _ := os.ReadDir(v.Root); len(des) != 1 {
+			t.Errorf("the import that failed wrote %v", des)
+		}
+		if err := os.Remove(locked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := Obsidian(src, v, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := 0
+	for _, s := range rep.Skipped {
+		if strings.HasPrefix(s.Reason, "a link") {
+			links++
+		}
+	}
+	if links != 3 {
+		t.Errorf("%d links left behind, want 3: %v", links, rep.Skipped)
+	}
+	for _, m := range append(rep.Journals, rep.Notes...) {
+		b, err := os.ReadFile(v.Abs(m.To))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case strings.Contains(string(b), "SECRET"):
+			t.Errorf("%s holds the file outside", m.To)
+		case m.From == "2026-13-45.md" && (strings.HasPrefix(m.To, "daily/") || !strings.HasSuffix(m.To, "-2026-13-45.md")):
+			t.Errorf("no date: %s", m.To)
+		case m.From == "true.md" && !strings.Contains(string(b), "title: \"true\"\n"):
+			t.Errorf("true.md: %s", b)
+		case m.From == "Nested.md" && strings.Count(string(b), "[[Docker issue]]") != 1:
+			t.Errorf("Nested.md: %s", b)
+		}
+	}
+}

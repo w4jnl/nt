@@ -64,6 +64,7 @@ type file struct {
 	title    string
 	journal  bool
 	asset    bool
+	text     []byte // a note's
 	day      time.Time
 }
 
@@ -102,6 +103,11 @@ func Obsidian(src string, v *vault.Vault, o Options) (Report, error) {
 			}
 			return nil
 		}
+		if !d.Type().IsRegular() {
+			// a link could lead out of the vault, to a file that must not be synced
+			rep.Skipped = append(rep.Skipped, Skipped{rel, "a link, not a file of the vault"})
+			return nil
+		}
 		switch ext := strings.ToLower(path.Ext(name)); {
 		case ext == ".base" || ext == ".canvas":
 			rep.Skipped = append(rep.Skipped, Skipped{rel, "Obsidian " + strings.TrimPrefix(ext, ".") + " file"})
@@ -116,8 +122,14 @@ func Obsidian(src string, v *vault.Vault, o Options) (Report, error) {
 				rep.Skipped = append(rep.Skipped, Skipped{rel, "empty: no text besides frontmatter"})
 				return nil
 			}
-			files = append(files, &file{src: rel})
+			files = append(files, &file{src: rel, text: b})
 		default:
+			// read when it is copied, but one that cannot be read stops the import before it writes
+			in, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			in.Close()
 			files = append(files, &file{src: rel, asset: true})
 		}
 		return nil
@@ -176,11 +188,7 @@ func Obsidian(src string, v *vault.Vault, o Options) (Report, error) {
 		default:
 			rep.Notes = append(rep.Notes, m)
 		}
-		b, err := os.ReadFile(filepath.Join(src, f.src))
-		if err != nil {
-			return rep, err
-		}
-		out, links, unresolved := im.convert(f, b)
+		out, links, unresolved := im.convert(f, f.text)
 		rep.Converted += links
 		for _, u := range unresolved {
 			rep.Unresolved = append(rep.Unresolved, Link{Note: f.dst, Text: u})
@@ -232,10 +240,9 @@ func (im *importer) place(f *file) {
 	}
 	stem := strings.TrimSuffix(base, path.Ext(base))
 	f.stem = stem
-	front, _ := render.SplitFrontmatter(mustRead(filepath.Join(im.src, f.src)))
+	front, _ := render.SplitFrontmatter(f.text)
 	f.title = frontValue(front, "title")
-	if m := dateOnly.FindStringSubmatch(stem); m != nil {
-		day, _ := time.ParseInLocation("2006-01-02", m[1], time.Local)
+	if day, err := time.ParseInLocation("2006-01-02", stem, time.Local); err == nil && dateOnly.MatchString(stem) {
 		f.journal, f.day = true, day
 		f.dst = im.v.JournalRel(day)
 		return
@@ -302,17 +309,9 @@ var (
 func (im *importer) convert(f *file, note []byte) (out []byte, converted int, unresolved []string) {
 	front, body := render.SplitFrontmatter(note)
 	lines := strings.Split(string(body), "\n")
-	fence := ""
+	var fence mdparse.Fence
 	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if fence != "" {
-			if strings.HasPrefix(t, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = t[:3]
+		if fence.Code(l) {
 			continue
 		}
 		lines[i] = outsideCode(l, func(s string) string {
@@ -433,14 +432,14 @@ func (im *importer) frontmatter(f *file, front []byte) []byte {
 			l = "date: " + strings.TrimSpace(v)
 		}
 		if k == "title" && strings.Trim(strings.TrimSpace(v), `"'`) == f.stem && f.title != f.stem && f.title != "" {
-			l = "title: " + yamlQuote(f.title) // the template's file name, not a title
+			l = "title: " + vault.YAMLString(f.title) // the template's file name, not a title
 		}
 		have[k] = true
 		keep = append(keep, l)
 	}
 	var head []string
 	if !have["title"] && f.title != "" {
-		head = append(head, "title: "+yamlQuote(f.title))
+		head = append(head, "title: "+vault.YAMLString(f.title))
 	}
 	if !have["date"] && !f.day.IsZero() {
 		head = append(head, "date: "+f.day.Format("2006-01-02"))
@@ -513,13 +512,6 @@ func frontValue(front []byte, key string) string {
 	return ""
 }
 
-func yamlQuote(s string) string {
-	if strings.ContainsAny(s, ":#\"'{}[],&*!|>%@`") || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "?") {
-		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
-	}
-	return s
-}
-
 func isSize(s string) bool  { return regexp.MustCompile(`^\d+(x\d+)?$`).MatchString(s) }
 func isClock(s string) bool { return regexp.MustCompile(`^\d{6}$`).MatchString(s) }
 
@@ -547,9 +539,4 @@ func mustRel(base, p string) string {
 		return p
 	}
 	return r
-}
-
-func mustRead(p string) []byte {
-	b, _ := os.ReadFile(p)
-	return b
 }
