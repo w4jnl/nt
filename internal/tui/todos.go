@@ -34,7 +34,7 @@ func (b *browser) plainFolder() string {
 // they arrive, as path:line; when it is gone the selection stays where it was.
 func (b *browser) loadTodos(keep string) tea.Cmd {
 	b.todoSeq++
-	seq, v := b.todoSeq, b.v
+	seq, v := b.todoSeq, b.frozen()
 	return func() tea.Msg { return todosMsg{seq: seq, keep: keep, items: todo.Collect(v)} }
 }
 

@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"path"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/w4jnl/nt/internal/render"
 	"github.com/w4jnl/nt/internal/theme"
 	"github.com/w4jnl/nt/internal/todo"
 )
@@ -50,7 +51,7 @@ func (b *browser) View() tea.View {
 	v := tea.NewView(strings.Join([]string{b.brandLine(), rule, b.body(), rule, b.footer()}, "\n"))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion // clicks, the wheel, and motion while a button is held
-	v.WindowTitle = "nt · " + firstNonEmpty(b.dir, "notes")
+	v.WindowTitle = "nt · " + render.Clean(firstNonEmpty(b.dir, "notes"))
 	return v
 }
 
@@ -142,13 +143,16 @@ func ago(d time.Duration) string {
 // body is the two panes side by side, or one of them on a narrow screen.
 func (b *browser) body() string {
 	h := b.bodyHeight()
-	if b.full {
+	if b.full && b.pick == nil { // a picker takes the screen meanwhile
 		return b.previewPane(b.width, h)
 	}
 	lw := b.listWidth()
+	if b.help && b.narrow() {
+		return b.helpText(b.width, h)
+	}
 	left := b.listPane(lw, h)
-	if b.narrow() {
-		return left
+	if b.narrow() { // to the full height, so the footer stays at the bottom
+		return left + strings.Repeat("\n", max(0, h-1-strings.Count(left, "\n")))
 	}
 	pw := b.width - lw - 1
 	right := b.previewPane(pw, h)
@@ -214,14 +218,6 @@ func (b *browser) previewPane(w, h int) string {
 		return ""
 	}
 	return b.p.View()
-}
-
-// todoFrom names the note a todo is in: a todo list by its path, any other note by its title.
-func (b *browser) todoFrom(it todo.Item) string {
-	if path.Base(it.Path) == todo.File || b.ix == nil {
-		return it.Path
-	}
-	return firstNonEmpty(b.ix.Title(it.Path), it.Path)
 }
 
 // viewHint is what the preview says for a view's row with no note to show: what is there, and
@@ -295,7 +291,7 @@ func (b *browser) row(e entry, selected bool, w int) string {
 	case e.dir:
 		body = text.Render(" "+e.name) + muted.Render("/")
 	case e.journal:
-		body = text.Render(" "+e.date) + muted.Render("  "+dayWord(e.date))
+		body = text.Render(" "+e.date) + muted.Render("  "+dayWord(e.date, b.v.Day(b.v.Now())))
 	case e.date != "":
 		body = faint.Render(" "+e.date+" ") + text.Render(firstNonEmpty(e.title, e.name))
 	case e.host != "":
@@ -325,16 +321,15 @@ func (b *browser) row(e entry, selected bool, w int) string {
 	return line
 }
 
-// dayWord says how far a journal's day is: today, yesterday, a weekday within the week, else
-// the short weekday.
-func dayWord(date string) string {
-	d, err := time.ParseInLocation("2006-01-02", date, time.Local)
+// dayWord says how far a journal's day is from today: today, yesterday, a weekday within the
+// week, else the short weekday.
+func dayWord(date string, today time.Time) string {
+	d, err := time.ParseInLocation("2006-01-02", date, today.Location())
 	if err != nil {
 		return ""
 	}
-	now := time.Now()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-	switch days := int(today.Sub(d).Hours() / 24); {
+	// rounded: a day is 23 or 25 hours when the clock changes
+	switch days := int(math.Round(today.Sub(d).Hours() / 24)); {
 	case days == 0:
 		return "today"
 	case days == 1:
@@ -389,7 +384,36 @@ func pickRow(st theme.Styles, pal theme.Palette, it pickItem, selected bool, w i
 	return line
 }
 
-// helpText is every key, in the preview pane: two columns when the pane is wide enough.
+// helpKey handles the keys while the help shows and reports whether k was one of them: it
+// scrolls or closes the help. Any other key closes it and does what it does.
+func (b *browser) helpKey(k tea.KeyPressMsg) bool {
+	page := max(1, b.bodyHeight()/2)
+	switch k.String() {
+	case "j", "down":
+		b.helpTop++
+	case "k", "up":
+		b.helpTop--
+	case "space", "pgdown", "ctrl+d":
+		b.helpTop += page
+	case "pgup", "ctrl+u":
+		b.helpTop -= page
+	case "g", "home":
+		b.helpTop = 0
+	case "G", "end":
+		b.helpTop = math.MaxInt32
+	case "esc", "?", "q":
+		b.help = false
+	default:
+		b.help = false
+		return false
+	}
+	b.helpTop = max(0, b.helpTop) // helpText keeps it within the help
+	return true
+}
+
+// helpText is every key, in the note's place (the whole screen on a narrow one), from helpTop:
+// in two columns when one is too tall and the pane is wide enough. What does not fit scrolls, and
+// the last line says so.
 func (b *browser) helpText(w, h int) string {
 	groups := [][]string{
 		{"move", "j k  ↑ ↓", "up and down", "enter →", "open a folder or note", "h ← ⌫", "up a folder", "~", "the root, from anywhere", "tab", "to the note and back", "g G", "top, bottom"},
@@ -401,7 +425,7 @@ func (b *browser) helpText(w, h int) string {
 		{"mouse", "drag text", "select it in the note", "drag │", "resize the list (< > too)", "click", "select; again opens", "wheel", "scroll"},
 		{"", "?", "this help", "q", "quit"},
 	}
-	block := func(gs [][]string) []string {
+	block := func(gs [][]string, w int) []string {
 		var lines []string
 		for _, g := range gs {
 			if len(lines) > 0 {
@@ -411,14 +435,20 @@ func (b *browser) helpText(w, h int) string {
 				lines = append(lines, "  "+b.st.Muted.Render(g[0]))
 			}
 			for i := 1; i+1 < len(g); i += 2 {
-				lines = append(lines, "  "+b.st.Key.Render(pad(g[i], 9))+" "+b.st.Verb.Render(g[i+1]))
+				for n, part := range strings.Split(ansi.Wordwrap(g[i+1], max(10, w-13), ""), "\n") {
+					key := ""
+					if n == 0 {
+						key = g[i]
+					}
+					lines = append(lines, "  "+b.st.Key.Render(pad(key, 9))+" "+b.st.Verb.Render(part))
+				}
 			}
 		}
 		return lines
 	}
-	lines := append([]string{""}, block(groups)...)
+	lines := append([]string{""}, block(groups, w)...)
 	if len(lines) > h && w >= 66 {
-		left, right := block(groups[:4]), block(groups[4:])
+		left, right := block(groups[:4], w/2), block(groups[4:], w-w/2)
 		lines = []string{""}
 		for i := range max(len(left), len(right)) {
 			l, r := "", ""
@@ -431,8 +461,13 @@ func (b *browser) helpText(w, h int) string {
 			lines = append(lines, pad(l, w/2)+r)
 		}
 	}
+	b.helpTop = min(b.helpTop, max(0, len(lines)-h))
 	if len(lines) > h {
-		lines = lines[:h]
+		more := len(lines) - h - b.helpTop
+		lines = lines[b.helpTop : b.helpTop+h]
+		if more > 0 {
+			lines[h-1] = "  " + b.st.Faint.Render("j scrolls: "+plural(more+1, "more line"))
+		}
 	}
 	for i, l := range lines {
 		lines[i] = pad(l, w)
@@ -453,6 +488,8 @@ func (b *browser) footer() string {
 	}
 	var left string
 	switch {
+	case b.help:
+		left = hints(b.st, "j k", "scroll", "esc", "back")
 	case b.p.hints != nil:
 		left = hints(b.st, "letters", "follow the link they label", "esc", "cancel")
 	case b.p.mark != nil && !b.p.mark.empty():

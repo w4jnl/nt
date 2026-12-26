@@ -130,7 +130,7 @@ func (b *browser) moveInto(it pickItem) tea.Cmd {
 	if from == "" {
 		return b.loadNow()
 	}
-	v := b.v
+	v := b.frozen()
 	return func() tea.Msg {
 		p, err := move.Move(v, from, to, false)
 		return movedMsg{p, err}
@@ -161,7 +161,7 @@ func (b *browser) startRename() tea.Cmd {
 	b.moving = rel
 	cur, label := path.Base(rel), "rename "+path.Base(rel)+"/ to: "
 	if !dir {
-		cur, label = titleOf(b.v.Abs(rel)), "new title: "
+		cur, label = ops.TitleOf(b.v.Abs(rel)), "new title: "
 	}
 	b.prompt("rename", label)
 	b.input.value, b.input.pos = []rune(cur), len([]rune(cur))
@@ -203,7 +203,7 @@ func (b *browser) rename(name string) tea.Cmd {
 	if rel == "" || name == "" {
 		return nil
 	}
-	v := b.v
+	v := b.frozen()
 	return func() tea.Msg {
 		p, err := move.Rename(v, rel, name, false)
 		return movedMsg{p, err}
