@@ -21,6 +21,9 @@ import {
   setBroken,
   setFocus,
   setReading,
+  setFind,
+  findField,
+  marked,
   alignsOf,
   blockDecorations,
   findHits,
@@ -219,11 +222,12 @@ test("a table is drawn as one off the cursor, and is its source on it", () => {
   assert.ok(ds[0].block && ds[0].widget === "TableWidget");
   assert.equal(doc.slice(ds[0].from, ds[0].to), "| Disk | Size | Role |\n|---|---:|:-:|\n| `sda` | 8 TB | [data](../x.md) |\n| sdb | 8 TB | **parity** |");
   const w = ds[0].w;
+  const at = (t) => doc.indexOf(t) - ds[0].from;
   assert.deepEqual(w.head.map((c) => c.map((p) => p.text.trim()).join("")), ["Disk", "Size", "Role"]);
   assert.deepEqual(w.aligns, [null, "right", "center"]);
-  assert.deepEqual(w.rows[0][0].filter((p) => p.t !== "text"), [{ t: "code", text: "sda" }]);
-  assert.deepEqual(w.rows[0][2].filter((p) => p.t !== "text"), [{ t: "link", text: "data", href: "../x.md", broken: false }]);
-  assert.deepEqual(w.rows[1][2].filter((p) => p.t !== "text"), [{ t: "strong", text: "parity" }]);
+  assert.deepEqual(w.rows[0][0].filter((p) => p.t !== "text"), [{ t: "code", text: "sda", at: at("sda") }]);
+  assert.deepEqual(w.rows[0][2].filter((p) => p.t !== "text"), [{ t: "link", text: "data", at: at("data"), href: "../x.md", broken: false }]);
+  assert.deepEqual(w.rows[1][2].filter((p) => p.t !== "text"), [{ t: "strong", text: "parity", at: at("parity") }]);
   const on = decos(blockDecorations(state(doc, { cursor: doc.indexOf("sdb"), focused: true })));
   assert.equal(on.length, 0, "the source shows while the cursor is in the table");
   assert.ok(decos(buildDecorations(state(doc, { cursor: doc.indexOf("sdb"), focused: true }))).some((d) => d.cls.includes("cm-table")), "the source is mono");
@@ -339,4 +343,62 @@ test("an alert is a quote in its kind's tint with the tag as its title", () => {
   const on = decos(buildDecorations(state(doc, { cursor: 3, focused: true })));
   assert.ok(on.some((d) => d.from === 2 && d.to === 12 && d.cls === "cm-syntax"), "the tag shows as syntax on the cursor line");
   assert.ok(!on.some((d) => d.widget === "TextWidget" && d.w?.text === "Warning"));
+});
+
+test("money before a formula stays money, and the formula is drawn", () => {
+  const drawn = (doc) => decos(buildDecorations(state(doc))).filter((d) => d.widget === "MathWidget").map((d) => d.w.src);
+  assert.deepEqual(drawn("Costs $5 and $10, and $x^2$ is math."), ["x^2"]);
+  assert.deepEqual(drawn("A $5 note and $y$."), ["y"]);
+  assert.deepEqual(drawn("Price $p = 5\\$ + 1$ here."), ["p = 5\\$ + 1"], "an escaped dollar is part of it");
+});
+
+test("the find bar's words are taken as written; a search's are a pattern", () => {
+  assert.deepEqual(findHits("It costs $5.", "$5", true), [[9, 11]]);
+  assert.deepEqual(findHits("a b [ ] c", "[ ]", true), [[4, 7]]);
+  assert.deepEqual(findHits("a.b axb", "a.b", true), [[0, 3]]);
+  assert.deepEqual(findHits("a.b axb", "a.b"), [[0, 3], [4, 7]]);
+  assert.deepEqual(findHits("in #work now", "#work", true), [[3, 8]], "a tag typed in the bar is found too");
+});
+
+test("the find bar's words outlive a change to the text and are counted again; a search's go", () => {
+  let s = EditorState.create({ doc: "one disk\n", extensions: [findField] });
+  s = s.update({ effects: setFind.of({ words: "disk", literal: true }) }).state;
+  assert.deepEqual(s.field(findField).hits, [[4, 8]]);
+  s = s.update({ changes: { from: 0, insert: "disk and " } }).state;
+  assert.deepEqual(s.field(findField).hits, [[0, 4], [13, 17]]);
+  s = s.update({ effects: setFind.of({ words: "disk" }) }).state;
+  s = s.update({ changes: { from: 0, insert: "x" } }).state;
+  assert.deepEqual(s.field(findField).hits, []);
+});
+
+test("a find's words are marked in a table's cells, the hit it is on apart", () => {
+  const doc = "Disk\n\n| Disk | Note |\n|---|---|\n| one | a **disk** and a disk |\n";
+  let s = EditorState.create({
+    doc,
+    extensions: [noteField.init(() => ({ path: "a.md", broken: new Set(), focused: false })), noteMarkdown(), findField],
+  });
+  s = s.update({ effects: setFind.of({ words: "disk", literal: true }) }).state;
+  const hits = s.field(findField).hits;
+  assert.equal(hits.length, 4);
+  s = s.update({ selection: { anchor: hits[2][0], head: hits[2][1] } }).state;
+  const w = decos(blockDecorations(s))[0].w;
+  const pieces = [...w.head, ...w.rows.flat()].flat().flatMap((p) => marked(p, w.hits));
+  assert.deepEqual(pieces.filter(([, cls]) => cls), [
+    ["Disk", "cm-hit"],
+    ["disk", "cm-hit cm-hit-now"],
+    ["disk", "cm-hit"],
+  ]);
+  assert.equal(pieces.map(([t]) => t).join("").replace(/\s+/g, " ").trim(), "DiskNoteonea disk and a disk");
+});
+
+test("a task's box is named after its text, and is reached with Tab while reading", () => {
+  const box = (reading) => decos(buildDecorations(state("- [ ] Buy milk due:2026-12-30\n", { reading }))).find((d) => d.widget === "CheckWidget").w;
+  assert.equal(box(false).label, "Buy milk");
+  assert.equal(box(false).reading, false);
+  assert.equal(box(true).reading, true);
+});
+
+test("the page lets nothing out: no form, no base, no remote source", () => {
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  for (const rule of ["default-src 'none'", "form-action 'none'", "base-uri 'none'"]) assert.ok(html.includes(rule), rule);
 });

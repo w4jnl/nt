@@ -449,20 +449,22 @@ func dirsOf(root string) []string {
 
 // Saved is what an editor's save did (nt _editor save): saved, the file's SHA-256 now, and when
 // another writer changed it since the editor read it, its text as it is now (not saved) or the
-// conflict copy its version was kept in (saved with keep).
+// conflict copy its version was kept in (saved with keep); gone when it is not there any more.
 type Saved struct {
 	Saved bool    `json:"saved"`
 	Sha   string  `json:"sha"`
 	Text  *string `json:"text,omitempty"`
 	Copy  string  `json:"copy,omitempty"`
+	Gone  bool    `json:"gone,omitempty"` // the note is not there any more: nothing is written
 }
 
 // Save writes a note an editor changed, under the repository lock through a temp file
 // (docs/format.md §10). With base it writes only when the file on disk is still the one the
 // editor read, whose SHA-256 is base. When another writer changed it since, nothing is written
 // and Saved carries the file as it is now, for the editor to merge its changes into; keep writes
-// all the same, after saving that file beside the note as a conflict copy (§3). A note that is
-// gone is written again.
+// all the same, after saving that file beside the note as a conflict copy (§3). A note renamed
+// or deleted since is not written either, and Saved says it is gone; with keep, or without a
+// base, it is made.
 func Save(v *vault.Vault, rel string, text []byte, base string, keep bool) (Saved, error) {
 	if !strings.HasSuffix(rel, ".md") || strings.HasPrefix(rel, ".") || strings.Contains(rel, "/.") {
 		return Saved{}, fmt.Errorf("_editor save: %s is not a note: notes are .md files outside folders starting with .", rel)
@@ -498,6 +500,10 @@ func save(p string, text []byte, base string, keep bool, copy func(cur []byte) (
 	gone := errors.Is(err, os.ErrNotExist)
 	if err != nil && !gone {
 		return Saved{}, fmt.Errorf("_editor save: %w", err)
+	}
+	if gone && base != "" && !keep {
+		// renamed or deleted since the editor read it: writing would bring the old file back
+		return Saved{Gone: true}, nil
 	}
 	reply := Saved{Saved: true, Sha: SHA256(text)}
 	if !gone && base != "" && SHA256(cur) != base && !bytes.Equal(cur, text) {

@@ -33,6 +33,7 @@
     "esbuild": "0.28.2"
   },
   "overrides": {
-    "@lezer/common": "1.5.3"
+    "@lezer/common": "1.5.3",
+    "dompurify": "3.5.2"
   }
 }

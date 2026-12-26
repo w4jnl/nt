@@ -42,6 +42,7 @@ struct RootView: View {
 struct WorkspaceView: View {
     @Environment(Workspace.self) private var ws
     @Environment(\.horizontalSizeClass) private var size
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         Group {
@@ -71,31 +72,13 @@ struct WorkspaceView: View {
         }
         .background(Brand.ground)
         .tint(Brand.accent)
-        .overlay(alignment: .bottom) { Flash() }
+        .overlay(alignment: .bottom) {
+            FlashView()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 72)
+        }
+        .onChange(of: type) { ws.zoom() } // the note follows the system's text size
         .modifier(Asking())
         .quickLookPreview(Binding(get: { ws.preview }, set: { ws.preview = $0 }))
-    }
-}
-
-/// Flash is the one line the app has for the person: what went wrong, or where a link pointed.
-struct Flash: View {
-    @Environment(Workspace.self) private var ws
-
-    var body: some View {
-        Group {
-            if !ws.flash.isEmpty {
-                Text(ws.flash)
-                    .font(.footnote)
-                    .foregroundStyle(Brand.ink)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Brand.surface, in: Capsule())
-                    .overlay(Capsule().stroke(Brand.line))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 72)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: ws.flash)
     }
 }

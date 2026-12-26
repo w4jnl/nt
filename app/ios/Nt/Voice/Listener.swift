@@ -7,6 +7,9 @@ import AVFoundation
 import Foundation
 import Observation
 import Speech
+#if os(iOS)
+import UIKit
+#endif
 
 /// Language is what the person speaks, chosen in a switch, since speech is not told its
 /// language by itself. The last one is remembered on the device.
@@ -64,7 +67,14 @@ final class Listener {
         case failed(String)
     }
 
-    private(set) var state = State.idle
+    private(set) var state = State.idle {
+        didSet {
+            #if os(iOS)
+            // a phone that locks itself would end the listening
+            UIApplication.shared.isIdleTimerDisabled = state == .listening
+            #endif
+        }
+    }
     private(set) var heard = Heard()
     private(set) var levels = [Float](repeating: 0, count: 21) // the loudness of the last moments, 0 to 1
     private(set) var started: Date?
@@ -76,6 +86,10 @@ final class Listener {
     /// changed is told the words the model may still change, as they change.
     @ObservationIgnored var changed: ((String) -> Void)?
 
+    /// interrupted is told why listening stopped on its own.
+    @ObservationIgnored var interrupted: ((String) -> Void)?
+
+    @ObservationIgnored private var hearing: [any NSObjectProtocol] = [] // the notices that the sound stopped
     @ObservationIgnored private var analyzer: SpeechAnalyzer?
     @ObservationIgnored private var feed: AsyncStream<AnalyzerInput>.Continuation?
     @ObservationIgnored private var mic: Mic?
@@ -149,6 +163,7 @@ final class Listener {
             mic = try source(format, feed)
             started = .now
             state = .listening
+            listenForStops()
             watching = Task { [weak self] in await self?.watch(me) }
         } catch {
             await end()
@@ -177,6 +192,40 @@ final class Listener {
         state = .idle
     }
 
+    /// Stops of the sound that are not the person's: a call or another app takes the microphone,
+    /// or the microphone goes, with the headset it is in.
+    private func listenForStops() {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        hearing = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+                guard let why = Self.interruption(n) else { return }
+                Task { @MainActor in await self?.interrupt(why) }
+            },
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in await self?.interrupt("Listening stopped: the microphone changed. Start it again to go on.") }
+            },
+        ]
+        #endif
+    }
+
+    #if os(iOS)
+    /// interruption is what to say when n is the start of an audio interruption; nil otherwise.
+    nonisolated static func interruption(_ n: Notification) -> String? {
+        let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+        return type == .began ? "Listening stopped: a call or another app took the microphone. Start it again to go on." : nil
+    }
+    #endif
+
+    /// interrupt stops listening, the words heard kept, and says why.
+    private func interrupt(_ why: String) async {
+        guard state == .listening else { return }
+        await stop()
+        guard state == .idle else { return } // started again meanwhile
+        state = .failed(why)
+        interrupted?(why)
+    }
+
     /// cancel stops listening and drops the words not given yet.
     func cancel() async {
         run += 1
@@ -187,6 +236,8 @@ final class Listener {
     }
 
     private func end() async {
+        hearing.forEach(NotificationCenter.default.removeObserver)
+        hearing = []
         mic?.stop()
         mic = nil
         feed?.finish()

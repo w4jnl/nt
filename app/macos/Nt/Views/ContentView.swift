@@ -31,6 +31,13 @@ struct ContentView: View {
         }
         .background(Brand.ground)
         .modifier(Asking())
+        .overlay(alignment: .bottomTrailing) {
+            // over the note and over the views in its place, clear of the note's status line
+            FlashView()
+                .frame(maxWidth: 520, alignment: .trailing)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 40)
+        }
         .overlay {
             if let mode = ws.palette {
                 PaletteView(mode: mode)

@@ -4,13 +4,13 @@
 // page tells the app what it needs through post: an edit was made, links to check, a link to
 // follow, a task to tick, an image to save, the word count. Nothing here touches the network or
 // the disk.
-import { Annotation, ChangeSet, EditorState, Transaction } from "@codemirror/state";
+import { Annotation, ChangeSet, Compartment, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo, undoDepth, redoDepth } from "@codemirror/commands";
 import { noteMarkdown } from "./syntax.js";
 import { post } from "./bridge.js";
-import { dictated, headingLine, isDoubleTap, normalize, ownLine, rebase, startTask, taskLine, toggleTask } from "./edits.js";
-import { findField, findHits, frontmatterRange, headingAt, hearingField, linkDests, livePreview, nextHit, noteField, setBacklinks, setBroken, setFind, setFocus, setFocusMode, setHearing, setReading } from "./livepreview.js";
+import { dictated, headingLine, isDoubleTap, lineBreak, normalize, ownLine, rebase, startTask, taskLine, toggleTask } from "./edits.js";
+import { findField, frontmatterRange, headingAt, hearingField, linkDests, livePreview, nextHit, noteField, setBacklinks, setBroken, setFind, setFocus, setFocusMode, setHearing, setReading } from "./livepreview.js";
 
 // fromDisk marks a change another writer made, laid over the text: it is not the person's to save.
 const fromDisk = Annotation.define();
@@ -18,6 +18,7 @@ const fromDisk = Annotation.define();
 // The note as nt last read or wrote it, the changes made since (base → the text), and a save
 // under way: {seq, text, changes} with changes base → text.
 let base = "";
+let eol = "\n"; // the line break it is written with; the editor's own is "\n"
 let pending = ChangeSet.empty(0);
 let inflight = null;
 let seq = 0;
@@ -26,6 +27,8 @@ let focusMode = false;
 // no cursor and brings no keyboard up; the app's button turns it off, and on a touch screen a
 // double tap, which starts editing where it lands.
 let reading = false;
+// writable holds whether the note can be changed: not a digest, nor a note that is gone (locked).
+const writable = new Compartment();
 let idle = 0;
 let undoable = "";
 
@@ -41,9 +44,9 @@ function extensions(path, readOnly) {
     keymap.of([{ key: "Escape", run: clearFind }, { key: "Mod-[", run: () => (post({ type: "back" }), true) }, ...defaultKeymap, ...historyKeymap, indentWithTab]),
     noteMarkdown(),
     EditorView.lineWrapping,
-    EditorState.readOnly.of(readOnly),
+    writable.of(EditorState.readOnly.of(readOnly)),
     // a digest, which nt writes, takes no cursor either
-    EditorView.editable.compute([noteField], (s) => !readOnly && !s.field(noteField).reading),
+    EditorView.editable.compute([noteField, EditorState.readOnly], (s) => !s.readOnly && !s.field(noteField).reading),
     EditorView.contentAttributes.of(
       touch ? { spellcheck: "true", autocorrect: "on", autocapitalize: "sentences" } : { spellcheck: "false", autocorrect: "off", autocapitalize: "off" },
     ),
@@ -73,6 +76,7 @@ function changed(u) {
     mine = true;
   }
   if (mine) post({ type: "edit" });
+  if (view.state.field(findField).literal) reportFind();
   clearTimeout(idle);
   idle = setTimeout(report, 400);
 }
@@ -112,38 +116,44 @@ function words(state) {
   return text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
 
-// goHit selects hit i of hits, scrolled to the middle, and tells the app which it is of how many.
-function goHit(i, hits) {
-  if (i < 0) {
-    post({ type: "find", at: 0, of: hits.length });
-    return;
-  }
-  const [a, b] = hits[i];
-  view.dispatch({ selection: { anchor: a, head: b }, effects: EditorView.scrollIntoView(a, { y: "center" }) });
-  post({ type: "find", at: i + 1, of: hits.length });
+// written is text with the line breaks the note is written with.
+const written = (text) => (eol === "\n" ? text : text.replaceAll("\n", eol));
+
+// reportFind tells the app which hit the cursor is on, or was last past, of how many.
+function reportFind() {
+  const { hits } = view.state.field(findField);
+  const from = view.state.selection.main.from;
+  const past = hits.filter(([a]) => a <= from).length;
+  post({ type: "find", at: hits.length ? Math.max(past, 1) : 0, of: hits.length });
 }
 
-// findIn marks words in the note and goes to the first hit at or after the cursor.
+// goHit selects hit i, scrolled to the middle, and tells the app which it is of how many.
+function goHit(i) {
+  const hit = view.state.field(findField).hits[i];
+  if (hit) view.dispatch({ selection: { anchor: hit[0], head: hit[1] }, effects: EditorView.scrollIntoView(hit[0], { y: "center" }) });
+  reportFind();
+}
+
+// findIn marks the find bar's words, taken as written, and goes to the first hit at or after the
+// cursor.
 function findIn(words) {
-  view.dispatch({ effects: setFind.of(words) });
-  const hits = words ? findHits(view.state.doc.toString(), words) : [];
+  view.dispatch({ effects: setFind.of({ words, literal: true }) });
   const from = view.state.selection.main.from;
-  let i = hits.findIndex(([a]) => a >= from);
-  if (i < 0 && hits.length) i = 0;
-  goHit(i, hits);
+  goHit(Math.max(view.state.field(findField).hits.findIndex(([a]) => a >= from), 0));
 }
 
 // findStep goes to the next hit (dir > 0) or the one before, round the ends.
 function findStep(dir) {
-  const words = view.state.field(findField);
-  const hits = words ? findHits(view.state.doc.toString(), words) : [];
-  goHit(nextHit(hits, view.state.selection.main.from, dir), hits);
+  goHit(nextHit(view.state.field(findField).hits, view.state.selection.main.from, dir));
 }
 
-// clearFind takes the search's marks off the note; false when there are none, so Escape goes on.
+// clearFind takes the marks off the note, and closes the find bar when they were its; false when
+// there are none, so Escape goes on.
 function clearFind(v) {
-  if (!v.state.field(findField)) return false;
-  v.dispatch({ effects: setFind.of("") });
+  const { words, literal } = v.state.field(findField);
+  if (!words) return false;
+  v.dispatch({ effects: setFind.of({ words: "" }) });
+  if (literal) post({ type: "endfind" });
   return true;
 }
 
@@ -160,7 +170,10 @@ function retask(n, text) {
   const doc = view.state.doc;
   if (view.state.readOnly || n < 1 || n > doc.lines || text === null) return;
   const l = doc.line(n);
+  const box = () => view.domAtPos(l.from).node.parentElement?.closest(".cm-line")?.querySelector(".cm-check") ?? view.domAtPos(l.from).node.querySelector?.(".cm-check");
+  const had = document.activeElement?.classList.contains("cm-check");
   view.dispatch({ changes: { from: l.from, to: l.to, insert: text }, userEvent: "input.toggle" });
+  if (had) box()?.focus(); // ticked with the keyboard: the box, drawn again, keeps it
 }
 
 function scrollToAnchor(anchor) {
@@ -252,13 +265,14 @@ window.nt = {
   load({ doc, path, readOnly = false, reading: read = false, backlinks = [], anchor = "", line = 0, end = false, find = "", top = 0 }) {
     reading = read;
     lastTap = null;
+    eol = lineBreak(doc);
     view.setState(EditorState.create({ doc: normalize(doc), extensions: extensions(path, readOnly) }));
     base = view.state.doc.toString();
     pending = ChangeSet.empty(base.length);
     inflight = null;
     // The new state starts unfocused; when the editor already has the keyboard (another note was
     // being edited) no focus event will come, so say so now, or no line would show its markdown.
-    view.dispatch({ effects: [setBacklinks.of(backlinks), setFocus.of(view.hasFocus), setFind.of(find)] });
+    view.dispatch({ effects: [setBacklinks.of(backlinks), setFocus.of(view.hasFocus), setFind.of({ words: find })] });
     view.scrollDOM.scrollTop = 0;
     if (end) {
       view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
@@ -282,6 +296,13 @@ window.nt = {
     view.dispatch({ effects: setBroken.of(dests) });
   },
   anchor: scrollToAnchor,
+  // zoom sizes the note on iPhone and iPad through the viewport, so its lines break to the
+  // screen; WebKit's own page zoom there leaves the page as wide as it was and cuts it off.
+  zoom(z) {
+    const meta = document.querySelector("meta[name=viewport]");
+    meta.content = `initial-scale=${z}, minimum-scale=${z}, maximum-scale=${z}`;
+    requestAnimationFrame(() => (meta.content = `initial-scale=${z}, minimum-scale=${z}`)); // a pinch may still enlarge it
+  },
   // top is how far the note is scrolled, in pixels, so Back can show it scrolled as it was.
   top() {
     return view.scrollDOM.scrollTop;
@@ -298,7 +319,7 @@ window.nt = {
     }
     inflight = { seq: ++seq, text, changes: pending };
     pending = ChangeSet.empty(text.length);
-    return { seq: inflight.seq, text };
+    return { seq: inflight.seq, text: written(text) };
   },
   // saved: nt wrote the snapshot. It returns whether there is more to save.
   saved(n) {
@@ -318,13 +339,13 @@ window.nt = {
   // same line, the person's version is saved over it and theirs kept as a conflict copy ("keep").
   conflict(n, theirs) {
     if (inflight && inflight.seq === n) window.nt.failed(n);
-    return lay(normalize(theirs)) ? "merged" : "keep";
+    return lay(theirs) ? "merged" : "keep";
   },
   // external: the file changed on disk while nothing was being saved. It returns whether the
   // editor took the change; when the person changed the same lines, the next save sorts it out.
   external(theirs) {
     if (inflight) return false;
-    return lay(normalize(theirs));
+    return lay(theirs);
   },
 
   // toggle checks or opens again the todo on line n with the day nt counts (done:).
@@ -343,6 +364,15 @@ window.nt = {
   },
   // reading turns reading on or off for the note shown.
   reading: setReadingMode,
+  // text is the note as it is written to disk.
+  text() {
+    return written(view.state.doc.toString());
+  },
+  // locked keeps the note as it is while it is moved, or once its file is gone.
+  locked(on) {
+    view.dispatch({ effects: writable.reconfigure(EditorState.readOnly.of(on)) });
+    if (on) view.contentDOM.blur();
+  },
   focusMode(on) {
     focusMode = on;
     view.dispatch({ effects: setFocusMode.of(on) });
@@ -378,12 +408,17 @@ window.nt = {
 };
 
 // lay puts theirs under the changes not yet saved; false when both changed the same line.
-function lay(theirs) {
-  if (theirs === base) return true;
+function lay(text) {
+  const theirs = normalize(text);
+  if (theirs === base) {
+    eol = lineBreak(text);
+    return true;
+  }
   const r = rebase(base, theirs, pending);
   if (!r) return false;
   view.dispatch({ changes: r.apply, annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)] });
   base = theirs;
+  eol = lineBreak(text);
   pending = r.pending;
   return true;
 }

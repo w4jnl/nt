@@ -15,7 +15,7 @@ struct SetupView: View {
                     Mark(size: 40)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Clone your notes")
-                            .font(.system(size: 28, weight: .bold))
+                            .font(Brand.text(28, .bold))
                         Text("The repository nt keeps them in, on GitHub")
                             .foregroundStyle(Brand.muted)
                     }
@@ -109,7 +109,7 @@ struct SetupView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .padding(.horizontal, 12)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .background(Brand.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Brand.line))
     }

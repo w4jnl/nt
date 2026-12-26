@@ -184,7 +184,7 @@ struct TodoActionTests {
         let domain = try #require(ws.todos.first { $0.text == "Renew the domain" })
         await ws.setDue(domain, "none")
         #expect(read("todo.md").contains("- [ ] Renew the domain\n"))
-        #expect(ws.flash.isEmpty)
+        #expect(ws.flash.isEmpty && ws.trouble == nil)
 
         // a line that came in above since the list was read: the todo ticked is still the one
         // shown, and ticked back at once it is the one nt wrote
@@ -208,7 +208,7 @@ struct TodoActionTests {
         // a todo nt cannot find any more says so, and changes nothing
         try "# NAS\n".write(to: root.appending(path: "homelab/2026-10-21-nas.md"), atomically: true, encoding: .utf8)
         await ws.toggle(fan)
-        #expect(!ws.flash.isEmpty)
+        #expect(ws.trouble != nil)
     }
 
     @Test func reportsAndJournalsAreReadFromTheirFiles() async throws {

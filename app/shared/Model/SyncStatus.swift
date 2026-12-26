@@ -8,15 +8,20 @@ struct SyncStatus: Codable, Sendable, Equatable {
     var conflicts: [String]? = nil
     var message: String? = nil
     let at: Date
+    var lastSynced: Date? = nil // when a sync last left nothing to fetch or push
 
-    enum CodingKeys: String, CodingKey { case state, ahead, conflicts, message, at }
+    enum CodingKeys: String, CodingKey {
+        case state, ahead, conflicts, message, at
+        case lastSynced = "last_synced"
+    }
 
-    init(state: String, ahead: Int = 0, conflicts: [String]? = nil, message: String? = nil, at: Date) {
+    init(state: String, ahead: Int = 0, conflicts: [String]? = nil, message: String? = nil, at: Date, lastSynced: Date? = nil) {
         self.state = state
         self.ahead = ahead
         self.conflicts = conflicts
         self.message = message
         self.at = at
+        self.lastSynced = lastSynced
     }
 
     /// Fields an older or newer nt leaves out take their zero value.
@@ -27,6 +32,7 @@ struct SyncStatus: Codable, Sendable, Equatable {
         conflicts = try c.decodeIfPresent([String].self, forKey: .conflicts)
         message = try c.decodeIfPresent(String.self, forKey: .message)
         at = try c.decode(Date.self, forKey: .at)
+        lastSynced = try c.decodeIfPresent(Date.self, forKey: .lastSynced)
     }
 
     /// read reads status.json in the state folder; nil when sync has not run yet.
@@ -59,6 +65,9 @@ struct Badge: Equatable, Sendable {
     let word: String
     let tone: Tone
     var detail: String = ""
+    /// reason is the line under the word, for a state that needs looking at: why, or how long
+    /// ago the notes were last synced.
+    var reason: String = ""
 
     /// launched is when the app started: the sidebar badge's timeline counts from it, a schedule
     /// that stays the same on every update. The menu bar has no timeline at all (MenuClock).
@@ -73,6 +82,8 @@ struct Badge: Equatable, Sendable {
         case "synced": b = Badge(glyph: "●", word: "synced", tone: .ok)
         case "local": b = Badge(glyph: "●", word: "local", tone: .ok)
         case "unpushed": b = Badge(glyph: "↑\(st.ahead)", word: "unpushed", tone: .muted)
+        case "waiting": b = Badge(glyph: "·", word: "waiting", tone: .muted) // for the editor to close
+        case "auth": b = Badge(glyph: "◆", word: "key refused", tone: .alert)
         case "offline": b = Badge(glyph: "◌", word: "offline", tone: .warn)
         case "conflict":
             let n = st.conflicts?.count ?? 0
@@ -80,8 +91,15 @@ struct Badge: Equatable, Sendable {
         default: b = Badge(glyph: "◆", word: "sync error", tone: .alert)
         }
         let age = now.timeIntervalSince(st.at)
-        if age > 600, st.state != "error" { b.detail = ago(age) }
-        if let m = st.message, !m.isEmpty { b.detail = b.detail.isEmpty ? m : b.detail + " · " + m }
+        // more than a day without a sync is said, whatever the state
+        let stale = st.state == "local" || st.state == "synced" ? nil : st.lastSynced.map { now.timeIntervalSince($0) }.flatMap { $0 > 86400 ? "last synced " + ago($0) : nil }
+        let when = stale ?? (age > 600 && !["error", "auth"].contains(st.state) ? ago(age) : "")
+        // nt's message begins with the state's word, which the badge has said
+        var why = st.message ?? ""
+        if why.hasPrefix(st.state + ": ") { why = String(why.dropFirst(st.state.count + 2)) }
+        b.detail = [when, why].filter { !$0.isEmpty }.joined(separator: " · ")
+        let looks = b.tone == .warn || b.tone == .alert
+        b.reason = [stale ?? "", looks ? why : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         return b
     }
 

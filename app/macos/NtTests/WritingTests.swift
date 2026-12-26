@@ -186,8 +186,159 @@ struct WritingTests {
     @Test func quittingSavesFirst() async throws {
         _ = try await opened("# NAS\n")
         try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
-        #expect(await ws.finish())
+        #expect(await ws.finish() == nil)
         #expect(read() == "# NAS\nMine.\n")
+    }
+
+    @Test func quittingWithoutTheSaveSaysWhyEachTime() async throws {
+        let editor = try await opened("# NAS\n")
+        // the note cannot be written: its folder takes no files
+        let dir = root.appending(path: "homelab").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir) }
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        for _ in 1...2 { // the second Quit asks as the first did
+            let why = try #require(await ws.finish())
+            #expect(why.hasPrefix("NAS is not saved: "))
+        }
+        #expect(editor.dirty && ws.trouble?.about == .save)
+        // once it can be written again the note is saved, and what was wrong is off the screen
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir)
+        #expect(await editor.save())
+        #expect(read() == "# NAS\nMine.\n" && ws.trouble == nil)
+    }
+
+    @Test func quittingDoesNotWaitForEverForNt() async throws {
+        _ = try await opened("# NAS\n")
+        // another nt holds the repository's lock
+        let fd = open(root.appending(path: ".git/nt.lock").path, O_RDWR | O_CREAT, 0o644)
+        #expect(flock(fd, LOCK_EX) == 0)
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        let why = await ws.finish(within: .milliseconds(300))
+        close(fd)
+        #expect(why == "nt did not answer within 0 seconds")
+        try await until("the save") { read() == "# NAS\nMine.\n" }
+    }
+
+    @Test func aNoteRenamedElsewhereIsNotWrittenBack() async throws {
+        let editor = try await opened("# NAS\n")
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        try FileManager.default.moveItem(at: root.appending(path: note), to: root.appending(path: "homelab/2026-10-21-disks.md"))
+        #expect(await editor.save() == false)
+        #expect(ws.gone && editor.dirty)
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: note).path))
+        // it takes no more writing, and no other note opens over what is not saved
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "More."])
+        await ws.open("homelab/2026-10-21-disks.md")
+        #expect(ws.note?.path == note && ws.trouble?.text.contains("Keep it as a new note") == true)
+
+        await ws.keepGone()
+        #expect(read() == "# NAS\nMine.\n" && read("homelab/2026-10-21-disks.md") == "# NAS\n")
+        #expect(!ws.gone && !editor.dirty && ws.trouble == nil)
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "More."])
+        try await until("writing again") { read() == "# NAS\nMore.\nMine.\n" }
+    }
+
+    @Test func aNoteDeletedElsewhereCanBeClosed() async throws {
+        let editor = try await opened("# NAS\n")
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        try await until("unsaved changes") { editor.dirty }
+        try FileManager.default.removeItem(at: root.appending(path: note))
+        await ws.reloadIfChanged()
+        #expect(ws.gone)
+        await ws.closeGone()
+        #expect(!ws.gone && !editor.dirty)
+        try await until("today") { ws.note?.path == ws.todayPath }
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: note).path))
+    }
+
+    @Test func aNoteThatComesBackIsWrittenAgain() async throws {
+        let editor = try await opened("# NAS\n")
+        try FileManager.default.removeItem(at: root.appending(path: note))
+        await ws.reloadIfChanged()
+        #expect(ws.gone)
+        try write("# NAS\n\nFour disks.\n")
+        await ws.reloadIfChanged()
+        #expect(!ws.gone && !editor.dirty)
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        try await until("the save") { read() == "# NAS\nMine.\n\nFour disks.\n" }
+    }
+
+    @Test func renamingTheNoteOnScreenIsNotLosingIt() async throws {
+        _ = try await opened("---\ntitle: NAS\n---\n\n# NAS\n")
+        #expect(await ws.rename(note, to: "Disks"))
+        #expect(!ws.gone && ws.note?.path == "homelab/2026-10-21-disks.md" && ws.trouble == nil)
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "x"])
+        try await until("writing under the new name") { read("homelab/2026-10-21-disks.md").contains("\nx\n") }
+    }
+
+    @Test func aPageThatDoesNotAnswerIsNotASave() async throws {
+        let editor = try await opened("# NAS\n")
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        try await until("unsaved changes") { editor.dirty }
+        try await page("window.keepSave = window.nt.beginSave; window.nt.beginSave = () => { throw new Error('gone') }")
+        #expect(await editor.save() == false)
+        #expect(editor.dirty && ws.trouble?.text.contains("did not answer") == true)
+        try await page("window.nt.beginSave = window.keepSave")
+        #expect(await editor.save())
+        #expect(read() == "# NAS\nMine.\n")
+    }
+
+    @Test func lineBreaksOfWindowsAreKept() async throws {
+        _ = try await opened("# NAS\r\n\r\nFour disks.\r\n")
+        try await page("window.nt.insertImage(p, l)", ["p": 0, "l": "Mine."])
+        try await until("the save") { read() == "# NAS\r\nMine.\r\n\r\nFour disks.\r\n" }
+    }
+
+    @Test func theDayTurnsUnderAnOpenJournal() async throws {
+        try FileManager.default.createDirectory(at: root.appending(path: "daily/2025"), withIntermediateDirectories: true)
+        try write("# Yesterday\n", to: "daily/2025/2025-01-02.md")
+        #expect(await ws.prepare())
+        let editor = try #require(ws.editor)
+        try await until("the page") { editor.ready }
+        // the notes as they were read on 2 January
+        let ix = try #require(ws.index)
+        ws.index = RepoIndex(root: ix.root, state: ix.state, day: "2025-01-02", pins: ix.pins, folders: ix.folders, dirs: ix.dirs, notes: ix.notes, back: ix.back)
+        ws.todayPath = "daily/2025/2025-01-02.md"
+        await ws.open(ws.todayPath)
+        #expect(ws.selection == .today)
+
+        await ws.dayTurned()
+        let day = await ws.day()
+        #expect(ws.today == day && ws.todayPath == "daily/\(day.prefix(4))/\(day).md")
+        #expect(ws.selection == .note("daily/2025/2025-01-02.md"), "yesterday's journal is a note")
+        ws.select(.today)
+        try await until("the new day's journal") { ws.note?.path == ws.todayPath && ws.selection == .today }
+    }
+
+    @Test func aRepositoryBehindALinkIsWatched() async throws {
+        let base = root.deletingLastPathComponent()
+        try FileManager.default.createSymbolicLink(at: base.appending(path: "link"), withDestinationURL: base)
+        let link = base.appending(path: "link/notes")
+        var env = try #require(ws.nt).environment
+        env["NT_REPO"] = link.path
+        let ws = Workspace(nt: NT(executable: try #require(self.ws.nt).executable, environment: env))
+        await ws.restart()
+        #expect(ws.root?.path == link.path)
+        try await Task.sleep(for: .milliseconds(500)) // FSEvents starts
+        try write("# Other\n", to: "homelab/2026-10-22-other.md")
+        try await until("the note in the index") { ws.index?.notes.contains { $0.path == "homelab/2026-10-22-other.md" } ?? false }
+    }
+
+    @Test func findKeepsItsWordsWhileTheNoteChanges() async throws {
+        _ = try await opened("# NAS\n\nIt cost $5, then $5.\n")
+        ws.openFind()
+        ws.findText = "$5"
+        ws.findInNote(ws.findText)
+        try await until("the hits") { ws.findCount == "1 of 2" }
+        ws.findStep(1)
+        try await until("the next") { ws.findCount == "2 of 2" }
+        try write("# NAS\n\nIt cost $5, then $5.\nNow $5.\n")
+        await ws.reloadIfChanged()
+        try await until("the new hit") { ws.findCount == "2 of 3" }
+        // Escape in the note closes the bar
+        try await page("document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        try await until("the bar closed") { !ws.finding && ws.findText.isEmpty }
     }
 
     @Test func aDigestIsReadOnly() async throws {
@@ -209,6 +360,8 @@ struct WritingModelTests {
         #expect(!Workspace.readOnly("---\ntype: weekly-summary\nhost: mbp\n---\n"))
         #expect(!Workspace.readOnly("---\ntitle: NAS\n---\n\ntype: digest\n"))
         #expect(!Workspace.readOnly("# Notes\n\ntype: digest\n"))
+        #expect(Workspace.readOnly("---\r\ntitle: Agents\r\ntype: digest\r\n---\r\n"))
+        #expect(Workspace.heading("---\r\ntitle: x\r\n---\r\n\r\n# NAS\r\ntext\r\n") == "NAS")
     }
 
     @Test func newNotesGoBesideTheOneOnScreen() {
@@ -234,6 +387,27 @@ struct WritingModelTests {
         #expect(saved == NoteEditor.SaveReply(saved: true, sha: "ab", text: nil, copy: "x.conflict-mbp-1.md"))
         let not = try JSONDecoder().decode(NoteEditor.SaveReply.self, from: Data(##"{"saved": false, "sha": "cd", "text": "# NAS\n"}"##.utf8))
         #expect(!not.saved && not.text == "# NAS\n")
+        let gone = try JSONDecoder().decode(NoteEditor.SaveReply.self, from: Data(#"{"saved": false, "sha": "", "gone": true}"#.utf8))
+        #expect(!gone.saved && gone.gone == true)
+    }
+
+    @Test func anNtThatEndsEarlyDoesNotEndTheApp() async throws {
+        let nt = NT(executable: URL(filePath: "/usr/bin/false"), environment: [:])
+        let out = try await nt.run(["_editor", "save"], input: Data(count: 1 << 20))
+        #expect(out.status == 1)
+    }
+
+    @Test func returnWaitsForTheSearch() {
+        func row(_ k: PaletteView.Row.Kind, _ path: String = "") -> PaletteView.Row {
+            PaletteView.Row(kind: k, path: path, title: "", at: [], snippet: "", line: 0, meta: "")
+        }
+        let title = row(.title, "a.md"), text = row(.text, "b.md"), new = row(.create)
+        #expect(PaletteView.chosen([title, new], sel: nil, searching: true) == title, "a title is first whatever the search finds")
+        #expect(PaletteView.chosen([new], sel: nil, searching: true) == nil, "a match may still come before New note")
+        #expect(PaletteView.chosen([text, new], sel: nil, searching: false) == text)
+        #expect(PaletteView.chosen([new], sel: nil, searching: false) == new)
+        #expect(PaletteView.chosen([text, new], sel: new.id, searching: true) == new, "the arrows chose it, wherever it is now")
+        #expect(PaletteView.chosen([], sel: nil, searching: false) == nil)
     }
 
     @Test func sha256IsNtsHex() {

@@ -97,6 +97,13 @@ export function rebase(base, theirs, ours) {
   return { apply: change.map(ours, true), pending: ours.map(change) };
 }
 
+// lineBreak is the line break a note is written with, so it is saved with the same: "\r\n" when
+// most of its lines end so, else "\n".
+export function lineBreak(text) {
+  const all = text.split("\n").length - 1;
+  return (text.split("\r\n").length - 1) * 2 > all ? "\r\n" : "\n";
+}
+
 // normalize gives text the line breaks the editor keeps: "\n".
 export function normalize(text) {
   return text.replace(/\r\n?/g, "\n");

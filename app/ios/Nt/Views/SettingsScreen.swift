@@ -20,9 +20,8 @@ struct SettingsScreen: View {
                 }
                 LabeledContent("Sync") {
                     let b = Badge.of(ws.status, syncing: ws.syncing, now: .now)
-                    Text("\(Text(b.glyph).foregroundStyle(Brand.tone(b.tone))) \(b.word)\(b.detail.isEmpty ? "" : " · " + b.detail)")
+                    Text("\(b.mark.foregroundStyle(Brand.tone(b.tone))) \(b.word)\(b.detail.isEmpty ? "" : " · " + b.detail)")
                         .foregroundStyle(Brand.muted)
-                        .lineLimit(2)
                 }
                 Button("Sync now") { Task { await ws.syncNow() } }
                     .disabled(ws.syncing)
@@ -88,10 +87,28 @@ struct KeySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirm = false
     @State private var copied = false
+    @State private var changed: Remote.Changed? // a host whose key is not the one trusted
+    @State private var trust = false
+    @State private var problem = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                if let c = changed {
+                    Section {
+                        Button("Trust the new host key") { trust = true }
+                        if !problem.isEmpty { Text("◆ \(problem)").font(.footnote).foregroundStyle(Brand.alert) }
+                    } header: {
+                        Text("\(c.host) changed its key")
+                    } footer: {
+                        Text("Now SHA256:\(c.now), was SHA256:\(c.was). Sync stops until you trust it. Compare it with the key the host's owner names.")
+                    }
+                    .confirmationDialog("Trust the new key of \(c.host)?", isPresented: $trust, titleVisibility: .visible) {
+                        Button("Trust the new host key", role: .destructive) { trustNew(c) }
+                    } message: {
+                        Text("Do this only when you know why it changed, as after the host was set up again. Otherwise another machine may be posing as it.")
+                    }
+                }
                 Section {
                     Text(phone.publicKey)
                         .font(Brand.mono(12))
@@ -111,6 +128,7 @@ struct KeySheet: View {
                     Text("The key in use stops working on this phone. Add the new one on GitHub, and remove the old one there.")
                 }
             }
+            .onAppear { changed = Remote.changed(phone.place.knownHosts) }
             .navigationTitle("Key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -124,6 +142,16 @@ struct KeySheet: View {
             } message: {
                 Text("Sync stops until the new key is added to the repository on GitHub.")
             }
+        }
+    }
+
+    private func trustNew(_ c: Remote.Changed) {
+        do {
+            try Remote.trustNew(c, in: phone.place.knownHosts)
+            changed = nil
+            Task { await phone.workspace?.syncNow() }
+        } catch {
+            problem = "Not trusted: \(error.localizedDescription)"
         }
     }
 }

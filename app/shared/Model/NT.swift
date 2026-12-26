@@ -72,6 +72,8 @@ struct NT: Sendable {
                     return
                 }
                 if let input {
+                    // an nt that ends early fails the write, and does not end the app (SIGPIPE)
+                    _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
                     // nt reads all of its input before it prints anything
                     try? stdin.fileHandleForWriting.write(contentsOf: input)
                     try? stdin.fileHandleForWriting.close()

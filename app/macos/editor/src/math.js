@@ -7,6 +7,7 @@ import { WidgetType } from "@codemirror/view";
 import katex from "katex";
 
 const DOLLAR = 36;
+const BACKSLASH = 92;
 const space = (c) => c === 32 || c === 9 || c === 10 || c === -1;
 const digit = (c) => c >= 48 && c <= 57;
 const opensBlock = (line) => line.next === DOLLAR && line.text.charCodeAt(line.pos + 1) === DOLLAR;
@@ -48,10 +49,16 @@ export const mathExtension = {
         if (next !== DOLLAR) return -1;
         const after = cx.char(pos + 1);
         if (after === DOLLAR || space(after)) return -1;
-        for (let i = pos + 2; i < cx.end; i++) {
+        for (let i = pos + 1; i < cx.end; i++) {
           const c = cx.char(i);
           if (c === 10) return -1;
-          if (c !== DOLLAR || space(cx.char(i - 1)) || digit(cx.char(i + 1))) continue;
+          if (c === BACKSLASH) {
+            i++; // \$ is a dollar in the formula
+            continue;
+          }
+          if (c !== DOLLAR) continue;
+          // a $ that closes nothing: the first one was money, or a later one opens the formula
+          if (space(cx.char(i - 1)) || digit(cx.char(i + 1))) return -1;
           return cx.addElement(cx.elt("InlineMath", pos, i + 1, [cx.elt("MathMark", pos, pos + 1), cx.elt("MathMark", i, i + 1)]));
         }
         return -1;

@@ -33,6 +33,14 @@ final class RepoWatcher: @unchecked Sendable {
         FSEventStreamRelease(s)
     }
 
+    /// real is path with every link on the way followed, as FSEvents names files. (Foundation's
+    /// resolvingSymlinksInPath takes /private off again.)
+    nonisolated static func real(_ path: String) -> String {
+        guard let p = realpath(path, nil) else { return path }
+        defer { free(p) }
+        return String(cString: p)
+    }
+
     /// relevant says whether a changed path matters to the notes: not git's own files, not nt's
     /// temp files mid-write, not hidden ones.
     nonisolated static func relevant(_ path: String, root: String) -> Bool {

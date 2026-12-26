@@ -135,7 +135,7 @@ html { -webkit-text-size-adjust: 100%; }
 }
 /* words being dictated that the model may still change: faint, at the cursor */
 #editor .cm-hearing { color: var(--ink-faint); }
-#editor .cm-link-broken { color: var(--ink-faint); text-decoration: line-through; text-decoration-color: var(--ink-faint); }
+#editor .cm-link-broken { color: var(--ink-muted); text-decoration: line-through; text-decoration-color: var(--ink-muted); }
 
 /* where a search's words are, until the text changes or Escape: on-accent on accent, as the H1
    band, so a hit shows at a glance. The spans CodeMirror nests inside the hit (a link, inline
@@ -143,6 +143,8 @@ html { -webkit-text-size-adjust: 100%; }
    leave the hit a blank box. */
 #editor .cm-hit,
 #editor .cm-hit span { background: var(--accent); color: var(--on-accent); border-radius: 3px; }
+/* the hit the find is on: a ring in ink round it */
+#editor .cm-hit-now { box-shadow: 0 0 0 2px var(--ground), 0 0 0 4px var(--ink); }
 #editor .cm-url { color: var(--ink-muted); font-size: 0.9em; }
 
 #editor .cm-image { display: inline-block; width: 100%; margin: 8px 0 2px; }
@@ -160,6 +162,7 @@ html { -webkit-text-size-adjust: 100%; }
 #editor .cm-imgalt { color: var(--ink-muted); font-style: italic; }
 
 #editor .cm-check { display: inline-block; width: 1.3em; color: var(--ink-muted); cursor: pointer; }
+#editor .cm-check:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
 #editor .cm-check-done { color: var(--ok); }
 #editor .cm-check-doing { color: var(--accent); }
 #editor .cm-done { color: var(--ink-muted); }
@@ -287,4 +290,5 @@ html { -webkit-text-size-adjust: 100%; }
 /* Focus mode: the paragraph being written stays, the rest of the note steps back. */
 #editor .cm-dim { opacity: 0.3; }
 #editor .cm-line { transition: opacity 0.2s ease-out; }
+@media (prefers-reduced-motion: reduce) { #editor .cm-line { transition: none; } }
 #editor .cm-focusmode:has(.cm-dim) .cm-fm-summary, #editor .cm-focusmode:has(.cm-dim) .cm-backlinks { opacity: 0.3; }
